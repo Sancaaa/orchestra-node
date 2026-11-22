@@ -1,0 +1,19 @@
+# Caddy reverse proxy for k3s manager (cplane-manager) on a VPS.
+# Replace k3s.example.com with your domain name and copy into /etc/caddy/Caddyfile
+# (or run: sudo sh start.sh caddy k3s.example.com).
+#
+# Caddy forwards Host and sets X-Forwarded-For / X-Forwarded-Proto automatically.
+# Keep cplane-manager listening on 127.0.0.1:8085 so Caddy is the only entry point.
+
+k3s.example.com {
+	reverse_proxy 127.0.0.1:8085
+
+	header Strict-Transport-Security "max-age=31536000"
+}
+
+# To publish a Kubernetes app behind Caddy (with Traefik off), expose it as a
+# NodePort Service (30000-32767) and add a block like this:
+#
+# app.example.com {
+# 	reverse_proxy 127.0.0.1:30080
+# }
