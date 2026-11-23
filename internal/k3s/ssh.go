@@ -1,6 +1,7 @@
 package k3s
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -52,7 +53,7 @@ func (m *Manager) JoinOverSSH(opts SSHJoinOptions, w io.Writer) error {
 	if port < 1 || port > 65535 {
 		return errors.New("the SSH port must be between 1 and 65535")
 	}
-	user := opts.SSHUser
+	user := strings.TrimSpace(opts.SSHUser)
 	if user == "" {
 		user = "root"
 	}
@@ -91,6 +92,85 @@ func (m *Manager) JoinOverSSH(opts SSHJoinOptions, w io.Writer) error {
 	}
 	defer client.Close()
 
+	token, _ := m.Token()
+	sudoPass := opts.SudoPassword
+	if sudoPass == "" {
+		sudoPass = opts.SSHPassword
+	}
+	if err := runJoinScriptOverSSH(client, host, port, user, script, token, sudoPass, w); err != nil {
+		return err
+	}
+	fmt.Fprintf(w, ">>> Done. %s should appear under Nodes in a few seconds.\n", opts.WorkerIP)
+	return nil
+}
+
+const (
+	privRoot     = "ROOT"
+	privNoPasswd = "NOPASSWD"
+	privNeedPass = "NEEDPASS"
+	privNoSudo   = "NOSUDO"
+
+	privilegeProbeCmd = `if [ "$(id -u)" -eq 0 ]; then echo ROOT; elif command -v sudo >/dev/null 2>&1; then if sudo -n true 2>/dev/null; then echo NOPASSWD; else echo NEEDPASS; fi; else echo NOSUDO; fi`
+)
+
+func probeRemotePrivilege(client *ssh.Client) (string, error) {
+	session, err := client.NewSession()
+	if err != nil {
+		return "", err
+	}
+	defer session.Close()
+
+	var stdout, stderr bytes.Buffer
+	session.Stdout = &stdout
+	session.Stderr = &stderr
+	if err := session.Run(privilegeProbeCmd); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return "", fmt.Errorf("%w: %s", err, msg)
+		}
+		return "", err
+	}
+	lines := strings.Split(strings.TrimSpace(stdout.String()), "\n")
+	if len(lines) == 0 || strings.TrimSpace(lines[len(lines)-1]) == "" {
+		return "", errors.New("empty privilege probe output")
+	}
+	return strings.TrimSpace(lines[len(lines)-1]), nil
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func runJoinScriptOverSSH(client *ssh.Client, host string, port int, user, script, token, sudoPass string, w io.Writer) error {
+	shownCmd := "bash -s"
+	remoteCmd := "bash -s"
+	stdinData := script
+
+	if user != "root" {
+		priv, err := probeRemotePrivilege(client)
+		if err != nil {
+			return fmt.Errorf("cannot check sudo privileges for %q on %s: %w", user, host, err)
+		}
+		switch priv {
+		case privRoot:
+			// Already UID 0 on the remote host.
+		case privNoPasswd:
+			shownCmd = "sudo bash -s"
+			remoteCmd = "sudo bash -s"
+		case privNeedPass:
+			if sudoPass == "" {
+				return fmt.Errorf("user %q requires a sudo password on %s (provide an SSH/sudo password or enable passwordless sudo)", user, host)
+			}
+			shownCmd = "sudo bash -s"
+			remoteCmd = "sudo -S -p '' bash -c " + shellSingleQuote(script)
+			stdinData = sudoPass + "\n"
+		case privNoSudo:
+			return fmt.Errorf("user %q is not root and sudo is not installed on %s", user, host)
+		default:
+			return fmt.Errorf("unexpected sudo privilege check result %q for %q on %s", priv, user, host)
+		}
+	}
+
 	session, err := client.NewSession()
 	if err != nil {
 		return err
@@ -100,19 +180,18 @@ func (m *Manager) JoinOverSSH(opts SSHJoinOptions, w io.Writer) error {
 	// before Run returns, so no output is lost at the end.
 	session.Stdout = w
 	session.Stderr = w
+	session.Stdin = strings.NewReader(stdinData)
 
 	fmt.Fprintln(w, ">>> Connected. Running the join script on the worker")
 	// By hand this is `ssh` with the script on its input. The log shows the script
 	// itself, so the person sees what runs on the worker, with the token left out:
 	// the log may be copied into a chat or a report.
-	fmt.Fprintf(w, "$ ssh -p %d %s@%s 'bash -s' < join.sh\n", port, user, host)
-	if token, err := m.Token(); err == nil {
-		fmt.Fprintln(w, hideToken(script, token))
-	}
-	if err := session.Run(script); err != nil {
+	fmt.Fprintf(w, "$ ssh -p %d %s@%s '%s' < join.sh\n", port, user, host, shownCmd)
+	fmt.Fprintln(w, hideToken(script, token))
+
+	if err := session.Run(remoteCmd); err != nil {
 		return fmt.Errorf("the script failed on the worker: %w", err)
 	}
-	fmt.Fprintf(w, ">>> Done. %s should appear under Nodes in a few seconds.\n", opts.WorkerIP)
 	return nil
 }
 

@@ -132,6 +132,7 @@ type SSHJoinOptions struct {
 	SSHUser       string `json:"ssh_user"`
 	SSHPassword   string `json:"ssh_password"`
 	SSHPrivateKey string `json:"ssh_private_key"`
+	SudoPassword  string `json:"sudo_password"`
 }
 
 // ConfigMap is a ConfigMap without its values (they are fetched one at a time).

@@ -817,6 +817,7 @@ function addWorkerDialog(status) {
     port: h('input', { class: 'input', type: 'number', value: '22', min: '1', max: '65535' }),
     password: h('input', { class: 'input', type: 'password', autocomplete: 'off' }),
     key: h('textarea', { class: 'input', rows: '3', placeholder: '-----BEGIN OPENSSH PRIVATE KEY-----' }),
+    sudoPassword: h('input', { class: 'input', type: 'password', autocomplete: 'off' }),
   };
   const worker = () => ({
     control_plane_ip: f.server.value.trim(),
@@ -846,17 +847,27 @@ function addWorkerDialog(status) {
       ...worker(),
       ssh_user: f.user.value.trim(), ssh_port: Number(f.port.value) || 22,
       ssh_password: f.password.value, ssh_private_key: f.key.value,
+      sudo_password: f.sudoPassword.value,
     };
     sshButton.closest('dialog').close();
     runTask('Join ' + (body.external_ip || body.worker_ip), '/api/workers/ssh-join', body);
   });
 
+  const sudoField = field('Sudo password (optional)', f.sudoPassword, 'Leave empty to reuse the SSH password (or if passwordless sudo is enabled).');
+  const syncSudoField = () => {
+    const u = f.user.value.trim();
+    sudoField.hidden = !u || u === 'root';
+  };
+  f.user.addEventListener('input', syncSudoField);
+  syncSudoField();
+
   const sshGroup = h('div', { class: 'dialog-group', hidden: '' },
     h('h3', {}, 'Or join over SSH'),
-    h('p', { class: 'sub' }, 'This dashboard logs in to the worker and runs the same command. The password is used once and not stored. The worker\'s SSH host key is recorded on first connection and checked on later connections.'),
+    h('p', { class: 'sub' }, 'This dashboard logs in to the worker and runs the same command (using sudo automatically when User is not root). The password is used once and not stored. The worker\'s SSH host key is recorded on first connection and checked on later connections.'),
     h('div', { class: 'row' }, field('User', f.user), field('Port', f.port)),
     field('SSH password', f.password),
     field('Or a private key', f.key),
+    sudoField,
     h('div', { class: 'manifest-actions' }, sshButton));
 
   // Only offer SSH join when this server can actually reach the worker's SSH port.
