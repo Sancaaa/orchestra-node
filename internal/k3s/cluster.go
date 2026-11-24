@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -111,6 +112,13 @@ func (m *Manager) k3sVersion() string {
 	return parseK3sVersion(string(out))
 }
 
+func caddyActive() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	return exec.Command("systemctl", "is-active", "--quiet", "caddy").Run() == nil
+}
+
 // Status looks at this machine only: the binary, the systemd unit and the
 // config file. It asks the cluster one thing, whether Traefik is deployed.
 func (m *Manager) Status() ClusterStatus {
@@ -118,6 +126,7 @@ func (m *Manager) Status() ClusterStatus {
 		AvailableIPs:   m.HostIPs(),
 		DefaultVersion: DefaultVersion,
 		Installed:      k3sInstalled(),
+		CaddyRunning:   caddyActive(),
 	}
 	if len(status.AvailableIPs) > 0 {
 		status.ControlPlaneIP = status.AvailableIPs[0]

@@ -93,3 +93,25 @@ func (h *Handler) RevokeOtherSessions(w http.ResponseWriter, r *http.Request) {
 	auditDetail(w, fmt.Sprintf("revoked %d other sessions", ended))
 	writeJSON(w, http.StatusOK, map[string]any{"ended": ended})
 }
+
+func (h *Handler) ResetOwnTOTP(w http.ResponseWriter, r *http.Request) {
+	me, _ := userFromContext(r)
+	var req struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
+	if !readBody(w, r, &req) {
+		return
+	}
+	if !h.confirmPasswordAndTOTP(w, r, req.Password, req.Code) {
+		return
+	}
+	if err := store.ResetTOTP(h.db, me.ID); err != nil {
+		slog.Error("reset own TOTP", "err", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+		return
+	}
+	setSessionCookie(w, "", -1)
+	auditDetail(w, "reset own authenticator (sessions ended)")
+	w.WriteHeader(http.StatusNoContent)
+}

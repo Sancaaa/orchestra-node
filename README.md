@@ -22,7 +22,7 @@ The systemd service and binary are named `cplane-manager` (without `k3s` in the 
 | **Network & Namespaces** | Read-only Services and Ingresses tables; Namespace list, create, and delete (system namespaces protected). |
 | **Deploy** | Form + live YAML editor generating Deployments with optional `local-path` PVC, Services (`NodePort` with Caddy snippet, `hostPort`, `LoadBalancer`, `ClusterIP`), Ingress + Traefik retry/transport CRDs, `envFrom` (ConfigMap/Secret), resource requests/limits, affinity, probes, and tolerations. Supports server-side dry-run validation (`--dry-run=server`) and custom YAML apply. |
 | **Cluster** | Start/stop/restart k3s service, streaming install/upgrade/uninstall (including **Install for a public server** with `wireguard-native`, `node-external-ip`, `tls-san`, and Traefik disabled for Caddy), Traefik & fast-node-monitor toggles, `config.yaml` viewer, join token, and kubeconfig download. |
-| **Audit, Users & Profile** | Filterable SQLite `audit_log` (every mutation, task start/end, login, and sanitized commands), admin **Users** management, and self-service **Profile** (password change and active session revocation). |
+| **Audit, Users & Profile** | Filterable SQLite `audit_log` (every mutation, task start/end, login, and sanitized commands), admin **Users** management (including OTP reset), and self-service **Profile** (password change, TOTP authenticator reset, and active session revocation). |
 
 ### Show-command mode
 
@@ -46,7 +46,7 @@ Permissions are defined in one table (`internal/web/permissions.go`) and verifie
 ## Security Model
 
 - **Root service protected by auth & RBAC**: `cplane-manager.service` runs as `root` (required for `systemctl`, `/etc/rancher/k3s`, and the k3s installer) with `PrivateTmp`, `NoNewPrivileges`, and `ProtectKernelTunables`. Listen on `127.0.0.1:8085` (default) behind Caddy with HTTPS.
-- **Default-deny auth & SQLite sessions**: Every `/api/*` route except `POST /api/login` requires a valid session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, 7-day absolute lifetime, 256-bit token stored as SHA-256). Passwords use `bcrypt` (10–72 bytes) with bounded per-IP exponential backoff on failed logins.
+- **Default-deny auth, mandatory TOTP & SQLite sessions**: Every `/api/*` route except `POST /api/login` requires a valid session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, 7-day absolute lifetime, 256-bit token stored as SHA-256). Passwords use `bcrypt` (10–72 bytes) and **all users must authenticate with RFC 6238 TOTP** (6-digit HMAC-SHA1, 30s period, ±1 step window, atomic per-step replay protection). First login enrolls a Base32 secret / `otpauth://` URI before issuing a session cookie. Failed password and OTP attempts share bounded per-IP exponential backoff; secrets and codes are never logged or returned in user listings.
 - **Password re-authentication**: Revealing the cluster join token, downloading `kubeconfig`, generating a worker join script, and uninstalling k3s require re-entering the current admin's password.
 - **SSH join hardening**: Allowed only over HTTPS (or direct loopback) and verifies worker host keys via Trust-On-First-Use (`<data>/known_hosts`, mode `0600`), refusing connections if a host key changes.
 - **CSRF, CSP & caching**: State-changing endpoints require `POST`/`DELETE` with same-origin `Sec-Fetch-Site` and matching `Origin` (host and scheme). All `/api/*` responses set `Cache-Control: no-store`. Embedded UI uses strict DOM construction (no `innerHTML`) and a strict `Content-Security-Policy`.
@@ -72,7 +72,7 @@ Open `http://127.0.0.1:8085` and sign in (browsers accept `Secure` cookies on `1
 ```sh
 ./scripts/build.sh                                      # build linux/amd64, linux/arm64, darwin binaries
 cplane-manager user create --admin [-data DIR] <name>   # create initial admin (default data: /var/lib/cplane-manager)
-cplane-manager user passwd|disable|enable|list [-data DIR] [name]
+cplane-manager user passwd|totp-reset|disable|enable|list [-data DIR] [name]
 cplane-manager -service install [-addr 127.0.0.1:8085]  # install systemd unit (Linux, root)
 cplane-manager -service status|restart|stop|uninstall
 ```

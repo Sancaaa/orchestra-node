@@ -2071,19 +2071,25 @@ function browserDomain() {
 function installDialog(s) {
   const detectedDomain = browserDomain();
   const publicServer = h('input', { type: 'checkbox' });
-  publicServer.checked = location.protocol === 'https:' && !!detectedDomain;
+  publicServer.checked = (location.protocol === 'https:' && !!detectedDomain) || !!s.caddy_running;
   const ip = h('input', { class: 'input', value: s.control_plane_ip || '', autocomplete: 'off' });
+  const externalIP = h('input', { class: 'input mono', placeholder: '203.0.113.10', autocomplete: 'off' });
   const domain = h('input', { class: 'input mono', value: detectedDomain, placeholder: 'k3s.example.com', autocomplete: 'off' });
   const version = h('input', { class: 'input mono', value: s.default_version || '', autocomplete: 'off' });
   const lxc = h('input', { type: 'checkbox' });
   const traefik = h('input', { type: 'checkbox' });
 
+  const extBox = field('Public IP address (optional)', externalIP, 'For cloud NAT VPSs whose network interface only has a private IP (like 10.x): written to node-external-ip and tls-san. Leave empty if the address above is already public.');
   const domainBox = field('Public domain name', domain, 'Added to tls-san so kubectl on your laptop trusts the certificate.');
   const portsNote = h('p', { class: 'sub' },
     'Firewall ports on a VPS: open 22/tcp (SSH), 80 & 443/tcp (Caddy), 6443/tcp (Kubernetes API, workers/you) and 51820/udp (WireGuard, workers). Keep 8085/tcp and 10250/tcp closed from outside.');
+  const caddyNote = s.caddy_running
+    ? h('p', { class: 'sub' }, 'Caddy is running on this machine, so Traefik defaults to off to avoid hijacking ports 80 and 443.')
+    : null;
 
   const syncMode = () => {
     const pub = publicServer.checked;
+    extBox.hidden = !pub;
     domainBox.hidden = !pub;
     portsNote.hidden = !pub;
     if (pub) {
@@ -2093,9 +2099,9 @@ function installDialog(s) {
       traefik.disabled = true;
     } else {
       lxc.disabled = false;
-      lxc.checked = true;
+      lxc.checked = !s.caddy_running;
       traefik.disabled = false;
-      traefik.checked = false;
+      traefik.checked = !!s.caddy_running;
     }
   };
   publicServer.addEventListener('change', syncMode);
@@ -2105,19 +2111,22 @@ function installDialog(s) {
     title: 'Install k3s',
     fields: [
       h('p', { class: 'sub' }, 'Makes this machine the control plane of a new cluster. It downloads the official installer, so it needs internet access.'),
+      caddyNote,
       check(publicServer, 'Install for a public server (VPS behind Caddy)'),
-      field('Control plane address', ip, s.available_ips && s.available_ips.length > 1 ? 'This machine also has: ' + s.available_ips.join(', ') : 'The public or LAN IP address workers will use.'),
+      field('Control plane address (node-ip)', ip, s.available_ips && s.available_ips.length > 1 ? 'This machine also has: ' + s.available_ips.join(', ') : 'The local interface IP on this machine (written to node-ip).'),
+      extBox,
       domainBox,
       portsNote,
       field('k3s version', version, 'Empty installs the newest stable version. v1.28 is known to run in a Proxmox container.'),
       check(lxc, 'This machine is a Proxmox container'),
       check(traefik, 'Do not install Traefik (keeps ports 80 and 443 free for Caddy)'),
       livePreview('install', () => ({ version: version.value.trim() }), [version]),
-    ],
+    ].filter(Boolean),
     submitLabel: 'Install',
     onSubmit: async () => {
       runTask('Install k3s', '/api/cluster/install', {
         control_plane_ip: ip.value.trim(),
+        external_ip: publicServer.checked ? externalIP.value.trim() : '',
         public_server: publicServer.checked,
         domain: publicServer.checked ? domain.value.trim() : '',
         version: version.value.trim(),
@@ -2246,10 +2255,16 @@ function traefikDialog(s) {
   const enable = !s.traefik_enabled;
   openDialog({
     title: enable ? 'Turn Traefik on?' : 'Turn Traefik off?',
-    fields: [h('p', {}, enable
-      ? 'Traefik is deployed again and uses ports 80 and 443 on every node. k3s restarts.'
-      : 'Traefik is removed, which frees ports 80 and 443 on every node for your own pods. Ingresses stop working. k3s restarts.'),
-      previewBlock('traefik', { enable })],
+    danger: enable && !!s.caddy_running,
+    fields: [
+      h('p', {}, enable
+        ? 'Traefik is deployed again and uses ports 80 and 443 on every node. k3s restarts.'
+        : 'Traefik is removed, which frees ports 80 and 443 on every node for your own pods. Ingresses stop working. k3s restarts.'),
+      enable && s.caddy_running
+        ? h('p', { class: 'sub' }, 'Warning: Caddy is running on this machine. Turning Traefik on will hijack ports 80 and 443 via ServiceLB iptables rules and break HTTPS for Caddy sites.')
+        : null,
+      previewBlock('traefik', { enable }),
+    ].filter(Boolean),
     submitLabel: enable ? 'Turn on' : 'Turn off',
     onSubmit: async () => {
       runTask('Traefik', '/api/cluster/traefik', { enable });
@@ -2419,10 +2434,12 @@ function renderUsers(r) {
       h('td', {}, h('span', { class: 'name' }, u.username), isMe ? [' ', tag('you')] : null),
       h('td', {}, tag(u.role)),
       h('td', {}, dot(u.disabled ? 'off' : 'ok'), u.disabled ? 'Disabled' : 'Active'),
+      h('td', { class: 'sub col-hide' }, u.totp_enabled ? 'Enabled' : 'Pending'),
       h('td', { class: 'sub num col-hide' }, formatUnixTime(u.created_at)),
       h('td', { class: 'col-act' }, isMe ? null : rowMenu([
         { label: 'Change role…', run: () => changeRoleDialog(u) },
         { label: 'Reset password…', run: () => resetUserPasswordDialog(u) },
+        { label: 'Reset OTP…', danger: true, run: () => resetUserTOTPDialog(u) },
         u.disabled
           ? { label: 'Enable', run: async () => { await api('POST', '/api/users/' + u.id + '/enable'); refreshNow(); } }
           : { label: 'Disable…', danger: true, run: () => disableUserDialog(u) },
@@ -2433,7 +2450,7 @@ function renderUsers(r) {
     head,
     h('div', { class: 'toolbar' }, h('span', { class: 'pill' }, count(users.length, 'user'))),
     h('table', {},
-      h('thead', {}, h('tr', {}, th('Name'), th('Role'), th('Status'), th('Created', 'col-hide'), th('Action', 'col-act'))),
+      h('thead', {}, h('tr', {}, th('Name'), th('Role'), th('Status'), th('Authenticator', 'col-hide'), th('Created', 'col-hide'), th('Action', 'col-act'))),
       h('tbody', {}, rows)),
   ];
 }
@@ -2499,6 +2516,21 @@ function disableUserDialog(u) {
   });
 }
 
+function resetUserTOTPDialog(u) {
+  openDialog({
+    title: 'Reset authenticator for ' + u.username + '?',
+    danger: true,
+    fields: [
+      h('p', {}, 'Their authenticator is cleared and all active sessions end immediately. They will set up a new authenticator on their next login.'),
+    ],
+    submitLabel: 'Reset OTP',
+    onSubmit: async () => {
+      const r = await api('POST', '/api/users/' + u.id + '/totp-reset');
+      return r.ok ? null : errorText(r);
+    },
+  });
+}
+
 // --------------------------------------------------------------- Profile
 
 async function loadProfile() {
@@ -2516,11 +2548,14 @@ function renderProfile(r) {
   revokeOthers.disabled = others === 0;
 
   return [
-    pageHead('Profile', 'Your account, password and active sessions.'),
+    pageHead('Profile', 'Your account, password, authenticator and active sessions.'),
     h('dl', { class: 'facts' },
       h('dt', {}, 'User name'), h('dd', {}, h('span', { class: 'name' }, me.username)),
       h('dt', {}, 'Role'), h('dd', {}, tag(me.role), h('span', { class: 'sub' }, ROLE_HELP[me.role] || '')),
-      h('dt', {}, 'Password'), h('dd', {}, button('Change password…', 'btn btn-small', changeOwnPasswordDialog))),
+      h('dt', {}, 'Password'), h('dd', {}, button('Change password…', 'btn btn-small', changeOwnPasswordDialog)),
+      h('dt', {}, 'Two-factor authentication'), h('dd', {},
+        h('span', {}, dot('ok'), 'Enabled (TOTP)'),
+        button('Reset authenticator…', 'btn btn-small', resetOwnTOTPDialog))),
     sectionHead('Active sessions', 'Sessions expire seven days after login.', revokeOthers),
     !r.ok ? h('div', { class: 'notice' }, errorText(r)) : h('table', {},
       h('thead', {}, h('tr', {}, th('Signed in'), th('Last used'), th('Address', 'col-hide'), th('Browser', 'col-hide'), th('Action', 'col-act'))),
@@ -2554,6 +2589,32 @@ function changeOwnPasswordDialog() {
       const r = await api('POST', '/api/me/password', { current: current.value, new: next.value });
       current.value = '';
       if (!r.ok) return errorText(r);
+      return null;
+    },
+  });
+}
+
+function resetOwnTOTPDialog() {
+  const password = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: '' });
+  const code = h('input', {
+    class: 'input mono', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code',
+    maxlength: '12', placeholder: '123456', required: '',
+  });
+  openDialog({
+    title: 'Reset authenticator',
+    danger: true,
+    fields: [
+      h('p', {}, 'All active sessions end immediately and you will set up a new authenticator on your next login.'),
+      field('Current password', password),
+      field('One-time code', code, 'Enter the current 6-digit code from your authenticator app.'),
+    ],
+    submitLabel: 'Reset authenticator',
+    onSubmit: async () => {
+      const r = await api('POST', '/api/me/totp/reset', { password: password.value, code: code.value.trim() });
+      password.value = '';
+      code.value = '';
+      if (!r.ok) return errorText(r);
+      showLogin('Authenticator reset. Log in to set up a new authenticator.');
       return null;
     },
   });
@@ -2618,38 +2679,124 @@ function showLogin(message) {
   document.body.classList.add('logged-out');
   document.querySelectorAll('dialog').forEach((d) => d.close());
   document.title = 'Log in · orchestra-node';
-
-  const name = h('input', { class: 'input', type: 'text', name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: '' });
-  const password = h('input', { class: 'input', type: 'password', name: 'password', autocomplete: 'current-password', required: '' });
-  const error = h('div', { class: 'form-error', role: 'alert' }, message || '');
-  const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Log in');
-  const form = h('form', { class: 'login' },
-    h('h1', {}, 'orchestra-node'),
-    h('p', { class: 'desc' }, 'Log in to manage this cluster.'),
-    field('User name', name),
-    field('Password', password),
-    error, submit);
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    submit.disabled = true;
-    error.textContent = '';
-    const r = await api('POST', '/api/login', { username: name.value, password: password.value });
-    if (!r.ok) {
-      error.textContent = errorText(r);
-      password.value = '';
-      submit.disabled = false;
-      return;
-    }
-    me = r.data;
-    showApp();
-  });
-
-  view.replaceChildren(form);
   document.getElementById('nav').replaceChildren();
   document.getElementById('sidebar-foot').replaceChildren();
   document.getElementById('server-line').textContent = '';
-  name.focus();
+
+  function showCredentialsStep(initialUsername, initialMessage) {
+    const name = h('input', {
+      class: 'input', type: 'text', name: 'username', autocomplete: 'username',
+      autocapitalize: 'none', spellcheck: 'false', required: '', value: initialUsername || '',
+    });
+    const password = h('input', { class: 'input', type: 'password', name: 'password', autocomplete: 'current-password', required: '' });
+    const error = h('div', { class: 'form-error', role: 'alert' }, initialMessage || '');
+    const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Log in');
+    const form = h('form', { class: 'login' },
+      h('h1', {}, 'orchestra-node'),
+      h('p', { class: 'desc' }, 'Log in to manage this cluster.'),
+      field('User name', name),
+      field('Password', password),
+      error, submit);
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      error.textContent = '';
+      const username = name.value;
+      const secretPassword = password.value;
+      const r = await api('POST', '/api/login', { username, password: secretPassword });
+      if (!r.ok) {
+        error.textContent = errorText(r);
+        password.value = '';
+        submit.disabled = false;
+        return;
+      }
+      if (r.data && r.data.totp_setup) {
+        password.value = '';
+        showTOTPStep(username, secretPassword, r.data);
+        return;
+      }
+      if (r.data && r.data.totp_required) {
+        password.value = '';
+        showTOTPStep(username, secretPassword, null);
+        return;
+      }
+      me = r.data;
+      showApp();
+    });
+
+    view.replaceChildren(form);
+    if (initialUsername) password.focus();
+    else name.focus();
+  }
+
+  function showTOTPStep(username, password, setup) {
+    let heldPassword = password;
+    const code = h('input', {
+      class: 'input mono', type: 'text', name: 'code', inputmode: 'numeric',
+      autocomplete: 'one-time-code', maxlength: '12', placeholder: '123456', required: '',
+    });
+    const error = h('div', { class: 'form-error', role: 'alert' });
+    const back = button('Back', 'btn', () => {
+      heldPassword = '';
+      showCredentialsStep(username, '');
+    });
+    const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, setup ? 'Verify and log in' : 'Log in');
+
+    const children = [
+      h('h1', {}, 'orchestra-node'),
+      h('p', { class: 'desc' }, setup
+        ? 'Add this key to your authenticator app, then enter the 6-digit code to finish logging in.'
+        : 'Enter the 6-digit one-time code from your authenticator app.'),
+    ];
+    if (setup) {
+      children.push(
+        h('div', { class: 'login-label' }, 'Secret key (Base32)'),
+        commandBlock(setup.secret),
+        h('div', { class: 'login-label' }, 'Authenticator URI (otpauth://)'),
+        commandBlock(setup.otpauth_uri));
+    }
+    children.push(
+      field('One-time code', code, '6 digits from your authenticator app.'),
+      error,
+      h('div', { class: 'login-actions' }, back, submit));
+
+    const form = h('form', { class: setup ? 'login login-wide' : 'login' }, ...children);
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      back.disabled = true;
+      error.textContent = '';
+      const r = await api('POST', '/api/login', {
+        username,
+        password: heldPassword,
+        code: code.value.trim(),
+      });
+      if (!r.ok) {
+        error.textContent = errorText(r);
+        code.value = '';
+        submit.disabled = false;
+        back.disabled = false;
+        code.focus();
+        return;
+      }
+      if (r.data && (r.data.totp_setup || r.data.totp_required)) {
+        error.textContent = 'Enter a 6-digit one-time code.';
+        submit.disabled = false;
+        back.disabled = false;
+        code.focus();
+        return;
+      }
+      heldPassword = '';
+      me = r.data;
+      showApp();
+    });
+
+    view.replaceChildren(form);
+    code.focus();
+  }
+
+  showCredentialsStep('', message);
 }
 
 function sessionEnded() {

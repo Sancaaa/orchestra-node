@@ -37,7 +37,10 @@ func (o InstallOptions) Validate() error {
 	if o.ControlPlaneIP != "" && net.ParseIP(o.ControlPlaneIP) == nil {
 		return errors.New("the control plane address is not a valid IP address")
 	}
-	if o.PublicServer && o.ControlPlaneIP == "" {
+	if o.ExternalIP != "" && net.ParseIP(o.ExternalIP) == nil {
+		return errors.New("the public IP address is not a valid IP address")
+	}
+	if o.PublicServer && o.ControlPlaneIP == "" && o.ExternalIP == "" {
 		return errors.New("a public server install needs the public IP address")
 	}
 	if o.Domain != "" {
@@ -73,21 +76,37 @@ func buildInstallConfig(opts InstallOptions) string {
 		// node-ip lives in the file, not in the installer's arguments, so that a later
 		// upgrade (which runs the installer again) keeps it.
 		fmt.Fprintf(&cfg, "node-ip: %q\n", opts.ControlPlaneIP)
-		if opts.PublicServer {
-			fmt.Fprintf(&cfg, "node-external-ip: %q\n", opts.ControlPlaneIP)
-			// Encrypted pod-to-pod traffic over a single UDP port (51820/udp) so
-			// workers behind NAT can dial out to the VPS (OD-20).
-			cfg.WriteString("flannel-backend: \"wireguard-native\"\n")
-		}
+	}
+	// On cloud NAT VMs (private NIC IP + separate public IP), ExternalIP carries
+	// the public address while ControlPlaneIP stays the local NIC address.
+	extIP := strings.TrimSpace(opts.ExternalIP)
+	if extIP == "" && opts.PublicServer {
+		extIP = opts.ControlPlaneIP
+	}
+	if extIP != "" {
+		fmt.Fprintf(&cfg, "node-external-ip: %q\n", extIP)
+	}
+	if opts.PublicServer {
+		// Encrypted pod-to-pod traffic over a single UDP port (51820/udp) so
+		// workers behind NAT can dial out to the VPS (OD-20).
+		cfg.WriteString("flannel-backend: \"wireguard-native\"\n")
 	}
 
 	var sans []string
-	if opts.ControlPlaneIP != "" {
-		sans = append(sans, opts.ControlPlaneIP)
+	addSAN := func(s string) {
+		if s == "" {
+			return
+		}
+		for _, have := range sans {
+			if have == s {
+				return
+			}
+		}
+		sans = append(sans, s)
 	}
-	if domain := strings.ToLower(strings.TrimSpace(opts.Domain)); domain != "" {
-		sans = append(sans, domain)
-	}
+	addSAN(opts.ControlPlaneIP)
+	addSAN(extIP)
+	addSAN(strings.ToLower(strings.TrimSpace(opts.Domain)))
 	if len(sans) > 0 {
 		cfg.WriteString("tls-san:\n")
 		for _, san := range sans {

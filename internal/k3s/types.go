@@ -18,6 +18,7 @@ type ClusterStatus struct {
 	HasToken        bool     `json:"has_token"`
 	TraefikEnabled  bool     `json:"traefik_enabled"`
 	FastNodeMonitor bool     `json:"fast_node_monitor"`
+	CaddyRunning    bool     `json:"caddy_running,omitempty"`
 }
 
 type Node struct {
@@ -105,11 +106,12 @@ type Namespace struct {
 
 // InstallOptions are the choices of the Install dialog.
 type InstallOptions struct {
-	ControlPlaneIP string `json:"control_plane_ip"`
-	PublicServer   bool   `json:"public_server"` // VPS behind Caddy: node-external-ip, tls-san domain+IP, disable traefik, no LXC
-	Domain         string `json:"domain"`        // public domain name added to tls-san
-	Version        string `json:"version"`       // empty means the newest stable k3s
-	LXC            bool   `json:"lxc"`           // Proxmox unprivileged container
+	ControlPlaneIP string `json:"control_plane_ip"`      // local NIC IP written to node-ip
+	ExternalIP     string `json:"external_ip,omitempty"` // public IP for cloud NAT VPS (defaults to ControlPlaneIP on PublicServer)
+	PublicServer   bool   `json:"public_server"`         // VPS behind Caddy: node-external-ip, wireguard-native, tls-san domain+IP, disable traefik, no LXC
+	Domain         string `json:"domain"`                // public domain name added to tls-san
+	Version        string `json:"version"`               // empty means the newest stable k3s
+	LXC            bool   `json:"lxc"`                   // Proxmox unprivileged container
 	DisableTraefik bool   `json:"disable_traefik"`
 	ClusterCIDR    string `json:"cluster_cidr"`
 	ServiceCIDR    string `json:"service_cidr"`

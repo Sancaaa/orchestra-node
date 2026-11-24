@@ -377,7 +377,13 @@ body.hide-commands .cmd { display: none !important; }
 
 .logged-out .sidebar { display: none; }
 .login { max-width: 360px; margin: 12vh auto 0; }
+.login.login-wide { max-width: 440px; }
 .login h1 { font-size: 24px; }
-.login .btn { width: 100%; margin-top: 24px; }
+.login > .btn { width: 100%; margin-top: 24px; }
+.login-actions { display: flex; gap: 8px; margin-top: 24px; }
+.login-actions .btn { flex: 1; }
+.login-label { margin-top: 16px; font-weight: 500; }
+.login .code-block { margin: 4px 0 0; }
+.login .code-block .btn { flex: none; width: auto; margin-top: 0; }
 .me-line { margin-top: 12px; font-weight: 500; word-break: break-all; }
 .me-out { margin-top: 8px; }

@@ -17,6 +17,7 @@ func (h *Handler) apiRoutes() []route {
 		{pattern: "POST /api/logout", action: ActionSelf, handle: h.Logout},
 		{pattern: "GET /api/me", action: ActionSelf, handle: h.Me},
 		{pattern: "POST /api/me/password", action: ActionSelf, handle: h.ChangeOwnPassword},
+		{pattern: "POST /api/me/totp/reset", action: ActionSelf, handle: h.ResetOwnTOTP},
 		{pattern: "GET /api/me/sessions", action: ActionSelf, handle: h.MySessions},
 		{pattern: "DELETE /api/me/sessions/{id}", action: ActionSelf, handle: h.RevokeSession},
 		{pattern: "POST /api/me/sessions/revoke-others", action: ActionSelf, handle: h.RevokeOtherSessions},
@@ -26,6 +27,7 @@ func (h *Handler) apiRoutes() []route {
 		{pattern: "POST /api/users", action: ActionManageUsers, handle: h.CreateUser},
 		{pattern: "POST /api/users/{id}/role", action: ActionManageUsers, handle: h.SetUserRole},
 		{pattern: "POST /api/users/{id}/password", action: ActionManageUsers, handle: h.ResetUserPassword},
+		{pattern: "POST /api/users/{id}/totp-reset", action: ActionManageUsers, handle: h.ResetUserTOTP},
 		{pattern: "POST /api/users/{id}/disable", action: ActionManageUsers, handle: h.DisableUser},
 		{pattern: "POST /api/users/{id}/enable", action: ActionManageUsers, handle: h.EnableUser},
 

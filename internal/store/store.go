@@ -51,6 +51,11 @@ var migrations = []string{
 		detail   TEXT NOT NULL DEFAULT '',
 		commands TEXT NOT NULL DEFAULT '[]'
 	)`,
+
+	// 4: mandatory TOTP (RFC 6238) authentication columns on users.
+	`ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT '';
+	 ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;
+	 ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // PrepareDir ensures the data directory exists with mode 0700. An existing

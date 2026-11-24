@@ -40,9 +40,38 @@ func TestBuildInstallConfigPublicServer(t *testing.T) {
 	}
 }
 
+func TestBuildInstallConfigCloudNATPublicServer(t *testing.T) {
+	opts := InstallOptions{
+		ControlPlaneIP: "10.11.0.4",
+		ExternalIP:     "43.157.226.157",
+		PublicServer:   true,
+		Domain:         "k3s.example.com",
+	}
+	if err := opts.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	cfg := buildInstallConfig(opts)
+	for _, want := range []string{
+		`node-ip: "10.11.0.4"`,
+		`node-external-ip: "43.157.226.157"`,
+		`flannel-backend: "wireguard-native"`,
+		`- "10.11.0.4"`,
+		`- "43.157.226.157"`,
+		`- "k3s.example.com"`,
+		`- "traefik"`,
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("config missing %q:\n%s", want, cfg)
+		}
+	}
+}
+
 func TestInstallOptionsValidatePublicAndDomain(t *testing.T) {
 	if err := (InstallOptions{PublicServer: true}).Validate(); err == nil {
-		t.Error("expected error for PublicServer without ControlPlaneIP")
+		t.Error("expected error for PublicServer without ControlPlaneIP or ExternalIP")
+	}
+	if err := (InstallOptions{ControlPlaneIP: "10.11.0.4", ExternalIP: "not-an-ip", PublicServer: true}).Validate(); err == nil {
+		t.Error("expected error for invalid ExternalIP")
 	}
 	if err := (InstallOptions{ControlPlaneIP: "203.0.113.10", Domain: "not a domain"}).Validate(); err == nil {
 		t.Error("expected error for invalid domain")

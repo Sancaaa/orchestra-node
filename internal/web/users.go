@@ -91,6 +91,24 @@ func (h *Handler) ResetUserPassword(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (h *Handler) ResetUserTOTP(w http.ResponseWriter, r *http.Request) {
+	me, _ := userFromContext(r)
+	target, ok := h.loadTargetUser(w, r)
+	if !ok {
+		return
+	}
+	if target.ID == me.ID {
+		writeError(w, http.StatusConflict, "Reset your own authenticator on your Profile page.")
+		return
+	}
+	if err := store.ResetTOTP(h.db, target.ID); err != nil {
+		h.writeUserError(w, "reset user authenticator", err)
+		return
+	}
+	auditDetail(w, fmt.Sprintf("reset authenticator for %s (sessions ended)", target.Username))
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *Handler) DisableUser(w http.ResponseWriter, r *http.Request) {
 	me, _ := userFromContext(r)
 	target, ok := h.loadTargetUser(w, r)

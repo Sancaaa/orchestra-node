@@ -111,14 +111,18 @@ func (h *Handler) checkPassword(r *http.Request, hash, password string) (bool, e
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil, nil
 }
 
+func writeRateLimited(w http.ResponseWriter, wait time.Duration) {
+	seconds := int((wait + time.Second - 1) / time.Second)
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("Too many failed attempts. Try again in %d seconds.", seconds))
+}
+
 func (h *Handler) refuseWhileLimited(w http.ResponseWriter, key string) bool {
 	wait := h.loginLimit.begin(key)
 	if wait <= 0 {
 		return false
 	}
-	seconds := int((wait + time.Second - 1) / time.Second)
-	w.Header().Set("Retry-After", strconv.Itoa(seconds))
-	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("Too many failed attempts. Try again in %d seconds.", seconds))
+	writeRateLimited(w, wait)
 	return true
 }
 
@@ -171,19 +175,23 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		Code     string `json:"code"`
 	}
 	if !readBody(w, r, &req) {
 		return
 	}
 
 	ip := clientIP(r)
-	if h.refuseWhileLimited(w, ip) {
+	wait, tok := h.loginLimit.beginAttempt(ip)
+	if wait > 0 {
+		writeRateLimited(w, wait)
 		return
 	}
 
 	user, hash, err := store.FindForLogin(h.db, req.Username)
 	found := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		h.loginLimit.rollback(ip, tok)
 		slog.Error("find user", "err", err)
 		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
 		return
@@ -193,6 +201,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	right, err := h.checkPassword(r, hash, req.Password)
 	if err != nil {
+		h.loginLimit.rollback(ip, tok)
 		writeError(w, http.StatusServiceUnavailable, "The server is busy. Try again in a moment.")
 		return
 	}
@@ -206,15 +215,77 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := store.CreateSession(h.db, user.ID, ip, r.UserAgent(), h.now())
+	secret, enabled, err := store.EnsureTOTPSecret(h.db, user.ID)
 	if err != nil {
+		h.loginLimit.rollback(ip, tok)
+		slog.Error("ensure TOTP secret", "err", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+		return
+	}
+
+	now := h.now()
+	code := strings.TrimSpace(req.Code)
+	auditMsg := ""
+	if enabled {
+		if code == "" {
+			h.loginLimit.rollback(ip, tok)
+			writeJSON(w, http.StatusOK, map[string]any{"totp_required": true})
+			return
+		}
+		step, ok := store.VerifyTOTP(secret, code, now)
+		if ok {
+			used, err := store.UseTOTPStep(h.db, user.ID, step)
+			if err != nil {
+				h.loginLimit.rollback(ip, tok)
+				slog.Error("record TOTP step", "err", err)
+				writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+				return
+			}
+			if !used {
+				ok = false
+			}
+		}
+		if !ok {
+			h.writeAudit(store.AuditEntry{User: user.Username, IP: ip, Action: "login", Status: "refused", Detail: "invalid one-time code"})
+			writeError(w, http.StatusUnauthorized, "Invalid one-time code.")
+			return
+		}
+	} else {
+		if code == "" {
+			h.loginLimit.rollback(ip, tok)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"totp_setup":  true,
+				"secret":      secret,
+				"otpauth_uri": store.TOTPURI(store.TOTPIssuer, user.Username, secret),
+			})
+			return
+		}
+		step, ok := store.VerifyTOTP(secret, code, now)
+		if !ok {
+			h.writeAudit(store.AuditEntry{User: user.Username, IP: ip, Action: "login", Status: "refused", Detail: "invalid one-time code"})
+			writeError(w, http.StatusUnauthorized, "Invalid one-time code.")
+			return
+		}
+		if err := store.EnableTOTP(h.db, user.ID, step); err != nil {
+			h.loginLimit.rollback(ip, tok)
+			slog.Error("enable TOTP", "err", err)
+			writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+			return
+		}
+		user.TOTPEnabled = true
+		auditMsg = "authenticator set up"
+	}
+
+	token, err := store.CreateSession(h.db, user.ID, ip, r.UserAgent(), now)
+	if err != nil {
+		h.loginLimit.rollback(ip, tok)
 		slog.Error("create session", "err", err)
 		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
 		return
 	}
 	h.loginLimit.reset(ip)
 	setSessionCookie(w, token, int(store.SessionLifetime.Seconds()))
-	h.writeAudit(store.AuditEntry{User: user.Username, IP: ip, Action: "login", Status: "ok"})
+	h.writeAudit(store.AuditEntry{User: user.Username, IP: ip, Action: "login", Status: "ok", Detail: auditMsg})
 	writeJSON(w, http.StatusOK, user)
 }
 
@@ -271,6 +342,68 @@ func (h *Handler) confirmPassword(w http.ResponseWriter, r *http.Request, passwo
 	}
 	if !right {
 		writeError(w, http.StatusForbidden, "Wrong password.")
+		return false
+	}
+	h.loginLimit.reset(key)
+	return true
+}
+
+// confirmPasswordAndTOTP re-checks the logged-in user's password and a fresh
+// one-time code under the same per-user rate limit. Answers 403 on mismatch so
+// the browser keeps the session open until reset succeeds.
+func (h *Handler) confirmPasswordAndTOTP(w http.ResponseWriter, r *http.Request, password, code string) bool {
+	me, ok := userFromContext(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Log in first.")
+		return false
+	}
+	key := "user:" + strconv.FormatInt(me.ID, 10)
+	if h.refuseWhileLimited(w, key) {
+		return false
+	}
+	hash, err := store.PasswordHash(h.db, me.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusUnauthorized, "Log in first.")
+		return false
+	}
+	if err != nil {
+		slog.Error("read password hash", "err", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+		return false
+	}
+	right, err := h.checkPassword(r, hash, password)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "The server is busy. Try again in a moment.")
+		return false
+	}
+	if !right {
+		writeError(w, http.StatusForbidden, "Wrong password.")
+		return false
+	}
+	secret, enabled, err := store.TOTPSecret(h.db, me.ID)
+	if err != nil {
+		slog.Error("read TOTP secret", "err", err)
+		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+		return false
+	}
+	if !enabled || secret == "" {
+		writeError(w, http.StatusConflict, "Two-factor authentication is not set up.")
+		return false
+	}
+	step, valid := store.VerifyTOTP(secret, code, h.now())
+	if valid {
+		used, err := store.UseTOTPStep(h.db, me.ID, step)
+		if err != nil {
+			slog.Error("record TOTP step", "err", err)
+			writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+			return false
+		}
+		if !used {
+			valid = false
+		}
+	}
+	if !valid {
+		writeError(w, http.StatusForbidden, "Invalid one-time code.")
 		return false
 	}
 	h.loginLimit.reset(key)

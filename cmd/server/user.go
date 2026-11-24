@@ -14,6 +14,7 @@ import (
 const userUsage = `usage:
   cplane-manager user create [--admin | -role viewer|operator|admin] [-data DIR] <name>
   cplane-manager user passwd [-data DIR] <name>
+  cplane-manager user totp-reset [-data DIR] <name>
   cplane-manager user disable [-data DIR] <name>
   cplane-manager user enable [-data DIR] <name>
   cplane-manager user list [-data DIR]`
@@ -23,14 +24,16 @@ func userCommand(args []string, defaultDir string) error {
 		return errors.New(userUsage)
 	}
 	action := args[0]
-	flags := flag.NewFlagSet("user "+action, flag.ExitOnError)
+	flags := flag.NewFlagSet("user "+action, flag.ContinueOnError)
 	dataDir := flags.String("data", defaultDir, "folder where k3s-manager.db is stored")
 	adminFlag := flags.Bool("admin", false, "create an admin user")
 	roleFlag := flags.String("role", "", "role for create: viewer, operator or admin")
-	_ = flags.Parse(args[1:])
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
 
 	switch action {
-	case "create", "passwd", "disable", "enable":
+	case "create", "passwd", "totp-reset", "disable", "enable":
 		if flags.NArg() != 1 {
 			return fmt.Errorf("give one user name after the flags:\n  cplane-manager user %s [-data DIR] <name>", action)
 		}
@@ -102,6 +105,20 @@ func userCommand(args []string, defaultDir string) error {
 		fmt.Printf("Updated password for %q and signed out their sessions.\n", u.Username)
 		return nil
 
+	case "totp-reset":
+		u, err := store.GetUserByName(db, flags.Arg(0))
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("no user named %q", store.NormalizeUsername(flags.Arg(0)))
+		}
+		if err != nil {
+			return err
+		}
+		if err := store.ResetTOTP(db, u.ID); err != nil {
+			return err
+		}
+		fmt.Printf("Reset authenticator for %q and signed out their sessions.\n", u.Username)
+		return nil
+
 	case "disable":
 		u, err := store.GetUserByName(db, flags.Arg(0))
 		if errors.Is(err, store.ErrNotFound) {
@@ -139,13 +156,17 @@ func userCommand(args []string, defaultDir string) error {
 			fmt.Println("No users yet. Run: cplane-manager user create --admin <name>")
 			return nil
 		}
-		fmt.Printf("%-24s %-10s %-10s %s\n", "USER", "ROLE", "STATUS", "CREATED")
+		fmt.Printf("%-24s %-10s %-10s %-10s %s\n", "USER", "ROLE", "STATUS", "TOTP", "CREATED")
 		for _, u := range users {
 			status := "active"
 			if u.Disabled {
 				status = "disabled"
 			}
-			fmt.Printf("%-24s %-10s %-10s %s\n", u.Username, u.Role, status, time.Unix(u.CreatedAt, 0).Format("2006-01-02"))
+			totp := "pending"
+			if u.TOTPEnabled {
+				totp = "enabled"
+			}
+			fmt.Printf("%-24s %-10s %-10s %-10s %s\n", u.Username, u.Role, status, totp, time.Unix(u.CreatedAt, 0).Format("2006-01-02"))
 		}
 		return nil
 	}

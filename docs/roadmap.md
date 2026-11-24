@@ -98,9 +98,10 @@ The idea: raise `k3s-manager` to the same operational standard as `infra-manager
     - **`admin`**: everything `operator` can do plus host/cluster-root actions (`install`/`upgrade`/`uninstall`, `systemctl` start/stop/restart, Traefik and fast-node-monitor toggles, `token`, `kubeconfig`, `worker script`, `ssh-join`, delete node) and user management.
   - Keep password re-authentication for cluster credentials (`token`, `kubeconfig`, `worker script`) and add it to destructive `uninstall`.
 - [x] **Web UI for Users & Profile (same pattern as `infra-manager`):**
-  - **Users** page (admin only): list users, create user, change role, reset password, enable/disable, with an atomic SQL last-admin guard preventing self-lockout or disabling the last active admin.
-  - **Profile** page (any logged-in user): change own password (revokes other sessions), view active sessions, revoke individual or all other sessions.
-  - Keep CLI `user create --admin <name>` (and `passwd`/`disable`/`enable`/`list`) for initial VPS bootstrap and recovery.
+  - **Users** page (admin only): list users, create user, change role, reset password, reset OTP, enable/disable, with an atomic SQL last-admin guard preventing self-lockout or disabling the last active admin.
+  - **Profile** page (any logged-in user): change own password (revokes other sessions), reset own TOTP authenticator (requires current password + valid one-time code, revokes all sessions), view active sessions, revoke individual or all other sessions.
+  - **Mandatory RFC 6238 TOTP for all users:** first login prompts Base32 secret / `otpauth://` URI enrollment before issuing a session cookie; subsequent logins require a fresh 6-digit code with atomic per-step replay protection and shared rate limiting.
+  - Keep CLI `user create --admin <name>` (and `passwd`/`totp-reset`/`disable`/`enable`/`list`) for initial VPS bootstrap and lockout recovery.
 - [x] **Ecosystem parity (`k3s-manager` only):**
   - Bump `go.mod` to Go `1.27.4`.
   - Replace stdlib `log.Printf` with structured `log/slog`.

@@ -45,17 +45,61 @@ func penalty(count int) time.Duration {
 	return min(time.Second<<shift, maxPenalty)
 }
 
+type attemptToken struct {
+	had   bool
+	prev  failures
+	after int
+}
+
 // begin says how long this key must still wait (0: it may try now). When it
 // may try, the attempt is counted as a failure at once, before the password is
 // checked, and a successful check undoes it with reset.
 func (l *loginLimiter) begin(key string) time.Duration {
+	wait, _ := l.beginAttempt(key)
+	return wait
+}
+
+// beginAttempt works like begin but returns a token that rollback can use to
+// undo this attempt without resetting earlier failures (e.g. when the password
+// succeeded and the server is prompting for a TOTP code).
+func (l *loginLimiter) beginAttempt(key string) (time.Duration, attemptToken) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if wait := l.waitLocked(key); wait > 0 {
-		return wait
+		return wait, attemptToken{}
+	}
+	var tok attemptToken
+	if f, ok := l.byKey[key]; ok {
+		tok.had = true
+		tok.prev = *f
 	}
 	l.failLocked(key)
-	return 0
+	tok.after = l.byKey[key].count
+	return 0, tok
+}
+
+// rollback undoes a single beginAttempt when an attempt was neither a full
+// login nor a credential failure.
+func (l *loginLimiter) rollback(key string, tok attemptToken) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f, ok := l.byKey[key]
+	if !ok {
+		return
+	}
+	if f.count == tok.after {
+		if tok.had {
+			*f = tok.prev
+		} else {
+			delete(l.byKey, key)
+		}
+		return
+	}
+	if f.count > 1 {
+		f.count--
+	} else {
+		delete(l.byKey, key)
+	}
 }
 
 func (l *loginLimiter) waitLocked(key string) time.Duration {

@@ -203,3 +203,77 @@ func TestAuditSearchAndPagination(t *testing.T) {
 		t.Fatalf("filtered: %+v total=%d err=%v", filtered, total, err)
 	}
 }
+
+func TestTOTPStoreLifecycleAndReplayProtection(t *testing.T) {
+	db, _ := openTestDB(t)
+	u, err := CreateUser(db, "alice", testPass, RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.TOTPEnabled {
+		t.Fatal("new user should not have TOTP enabled")
+	}
+
+	// EnsureTOTPSecret generates once and stays stable while disabled.
+	sec1, enabled, err := EnsureTOTPSecret(db, u.ID)
+	if err != nil || enabled || sec1 == "" {
+		t.Fatalf("EnsureTOTPSecret #1: sec=%q enabled=%v err=%v", sec1, enabled, err)
+	}
+	sec2, enabled, err := EnsureTOTPSecret(db, u.ID)
+	if err != nil || enabled || sec2 != sec1 {
+		t.Fatalf("EnsureTOTPSecret #2: sec=%q want %q enabled=%v err=%v", sec2, sec1, enabled, err)
+	}
+
+	// UseTOTPStep refuses before EnableTOTP.
+	if ok, err := UseTOTPStep(db, u.ID, 100); err != nil || ok {
+		t.Fatalf("UseTOTPStep before enable: ok=%v err=%v", ok, err)
+	}
+
+	// EnableTOTP marks enabled and records initial step.
+	if err := EnableTOTP(db, u.ID, 100); err != nil {
+		t.Fatalf("EnableTOTP: %v", err)
+	}
+	gotUser, err := GetUser(db, u.ID)
+	if err != nil || !gotUser.TOTPEnabled {
+		t.Fatalf("GetUser after enable: %+v err=%v", gotUser, err)
+	}
+	// JSON serialization of User must never include totp_secret.
+	rawUser, _ := json.Marshal(gotUser)
+	if strings.Contains(string(rawUser), sec1) || strings.Contains(string(rawUser), "totp_secret") {
+		t.Fatalf("User JSON leaked TOTP secret: %s", rawUser)
+	}
+
+	// Replay at same or earlier step is refused; strictly newer step succeeds once.
+	if ok, err := UseTOTPStep(db, u.ID, 100); err != nil || ok {
+		t.Fatalf("UseTOTPStep same step: ok=%v err=%v", ok, err)
+	}
+	if ok, err := UseTOTPStep(db, u.ID, 99); err != nil || ok {
+		t.Fatalf("UseTOTPStep older step: ok=%v err=%v", ok, err)
+	}
+	if ok, err := UseTOTPStep(db, u.ID, 101); err != nil || !ok {
+		t.Fatalf("UseTOTPStep next step: ok=%v err=%v", ok, err)
+	}
+	if ok, err := UseTOTPStep(db, u.ID, 101); err != nil || ok {
+		t.Fatalf("UseTOTPStep replay of 101: ok=%v err=%v", ok, err)
+	}
+
+	// ResetTOTP clears secret, enabled flag, last step, and revokes all sessions.
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	tok, err := CreateSession(db, u.ID, "198.51.100.1", "Browser", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetTOTP(db, u.ID); err != nil {
+		t.Fatalf("ResetTOTP: %v", err)
+	}
+	if _, err := SessionUser(db, tok, now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session should be revoked after ResetTOTP: got %v", err)
+	}
+	secAfter, enabledAfter, err := TOTPSecret(db, u.ID)
+	if err != nil || enabledAfter || secAfter != "" {
+		t.Fatalf("TOTPSecret after reset: sec=%q enabled=%v err=%v", secAfter, enabledAfter, err)
+	}
+	if err := ResetTOTP(db, 99999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ResetTOTP missing user: got %v, want ErrNotFound", err)
+	}
+}
