@@ -43,7 +43,7 @@ func TestBuildInstallConfigPublicServer(t *testing.T) {
 func TestBuildInstallConfigCloudNATPublicServer(t *testing.T) {
 	opts := InstallOptions{
 		ControlPlaneIP: "10.11.0.4",
-		ExternalIP:     "43.157.226.157",
+		ExternalIP:     "203.0.113.10",
 		PublicServer:   true,
 		Domain:         "k3s.example.com",
 	}
@@ -53,10 +53,10 @@ func TestBuildInstallConfigCloudNATPublicServer(t *testing.T) {
 	cfg := buildInstallConfig(opts)
 	for _, want := range []string{
 		`node-ip: "10.11.0.4"`,
-		`node-external-ip: "43.157.226.157"`,
+		`node-external-ip: "203.0.113.10"`,
 		`flannel-backend: "wireguard-native"`,
 		`- "10.11.0.4"`,
-		`- "43.157.226.157"`,
+		`- "203.0.113.10"`,
 		`- "k3s.example.com"`,
 		`- "traefik"`,
 	} {

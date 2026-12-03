@@ -1,2 +1,5 @@
 # build output
 /bin/
+
+# runtime data (the database, when run with -data ./data)
+/data/
