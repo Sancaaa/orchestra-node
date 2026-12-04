@@ -85,7 +85,7 @@ func userCommand(args []string, defaultDir string) error {
 		return nil
 
 	case "passwd":
-		u, err := store.GetUserByName(db, flags.Arg(0))
+		u, _, err := store.FindForLogin(db, flags.Arg(0))
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("no user named %q", store.NormalizeUsername(flags.Arg(0)))
 		}
@@ -106,7 +106,7 @@ func userCommand(args []string, defaultDir string) error {
 		return nil
 
 	case "totp-reset":
-		u, err := store.GetUserByName(db, flags.Arg(0))
+		u, _, err := store.FindForLogin(db, flags.Arg(0))
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("no user named %q", store.NormalizeUsername(flags.Arg(0)))
 		}
@@ -120,7 +120,7 @@ func userCommand(args []string, defaultDir string) error {
 		return nil
 
 	case "disable":
-		u, err := store.GetUserByName(db, flags.Arg(0))
+		u, _, err := store.FindForLogin(db, flags.Arg(0))
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("no user named %q", store.NormalizeUsername(flags.Arg(0)))
 		}
@@ -134,7 +134,7 @@ func userCommand(args []string, defaultDir string) error {
 		return nil
 
 	case "enable":
-		u, err := store.GetUserByName(db, flags.Arg(0))
+		u, _, err := store.FindForLogin(db, flags.Arg(0))
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("no user named %q", store.NormalizeUsername(flags.Arg(0)))
 		}

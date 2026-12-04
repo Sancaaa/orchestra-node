@@ -11,10 +11,12 @@
 
 // ---------------------------------------------------------------- helpers
 
-// h("div", {class: "x"}, "text", child) builds a DOM element.
-// Strings become text nodes, never HTML. Pod names, images and event messages come
-// from the cluster, and anyone who can create a pod can name it "<img onerror=...>",
-// so it must show up as plain text. Never put cluster data into innerHTML.
+// kit:begin dom — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
+// h("div", {class: "x"}, "text", child) builds a DOM element. Strings become
+// text nodes, never HTML: user names, host and pod names, and detail text come
+// from people and machines, and anybody who can name a thing can name it
+// "<img onerror=...>". So it must show up as plain text: never put such text
+// into innerHTML.
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [name, value] of Object.entries(attrs || {})) {
@@ -26,8 +28,8 @@ function h(tag, attrs, ...children) {
   return el;
 }
 
-// An icon is one SVG path in a 16x16 box, built with createElementNS (SVG needs its
-// own namespace) and still without innerHTML.
+// An icon is one SVG path in a 16x16 box, built with createElementNS (SVG needs
+// its own namespace) and still without innerHTML.
 function icon(pathData) {
   const ns = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(ns, 'svg');
@@ -37,6 +39,58 @@ function icon(pathData) {
   svg.append(path);
   return svg;
 }
+
+// A button with a text label.
+function button(label, className, onClick) {
+  const b = h('button', { class: className, type: 'button' }, label);
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function pageHead(title, description, ...actions) {
+  return h('header', { class: 'page-head' },
+    h('div', {}, h('h1', {}, title), description ? h('p', { class: 'desc' }, description) : null),
+    h('div', { class: 'page-actions' }, actions));
+}
+
+function sectionHead(title, description, ...actions) {
+  return h('div', { class: 'section-head' },
+    h('div', {}, h('h2', {}, title), description ? h('div', { class: 'sub' }, description) : null),
+    h('div', { class: 'page-actions' }, actions));
+}
+
+function field(label, control, hint) {
+  return h('label', { class: 'field' }, h('span', {}, label), control, hint ? h('span', { class: 'hint' }, hint) : null);
+}
+
+function input(attrs) {
+  return h('input', { class: 'input', ...attrs });
+}
+
+function th(text, className) {
+  return h('th', { class: className || null }, text);
+}
+
+function emptyText(text) {
+  return h('div', { class: 'empty small' }, text);
+}
+
+// A status dot: green for good, amber for in progress, red for broken.
+function dot(kind) {
+  return h('span', { class: 'dot' + (kind && kind !== 'ok' ? ' ' + kind : '') });
+}
+// kit:end dom
+
+// kit:begin icons — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
+// The icons the kit's own helpers draw (16 by 16, for icon()). A tool's other
+// icons are its own.
+const ICON_COPY = 'M6 6h7v7.5H6zM3 10V2.5h7';
+const ICON_CHECK = 'M3 8.5l3.2 3L13 4.5';
+const ICON_MORE = 'M3 8h1.2M7.4 8h1.2M11.8 8h1.2';
+// Copied from headnode web/app.js on 2026-12-04 (OD-34).
+const ICON_EXTERNAL = 'M9 2.5h4.5V7M13.5 2.5L7.5 8.5M12 9.5v3A1 1 0 0 1 11 13.5H3.5a1 1 0 0 1-1-1V5A1 1 0 0 1 3.5 4h3';
+// kit:end icons
+
 const ICON_OVERVIEW = 'M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z';
 const ICON_NODES = 'M3 3h10v4H3zM3 9h10v4H3zM5.5 5h.01M5.5 11h.01';
 const ICON_WORKLOADS = 'M8 2.5l5.5 3L8 8.5l-5.5-3zM2.5 8.5L8 11.5l5.5-3M2.5 11L8 14l5.5-3';
@@ -46,25 +100,15 @@ const ICON_NAMESPACES = 'M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.4 1.5h5A1.5 1.5 0 0 1 
 const ICON_DEPLOY = 'M8 11V3M4.5 6.5L8 3l3.5 3.5M3 13h10';
 const ICON_CLUSTER = 'M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4';
 const ICON_REFRESH = 'M2.5 8a5.5 5.5 0 0 1 9.4-3.9L13.5 5.7M13.5 2.5v3.2h-3.2M13.5 8a5.5 5.5 0 0 1-9.4 3.9L2.5 10.3M2.5 13.5v-3.2h3.2';
-const ICON_MORE = 'M3 8h1.2M7.4 8h1.2M11.8 8h1.2';
-const ICON_COPY = 'M6 6h7v7.5H6zM3 10V2.5h7';
 const ICON_DOWNLOAD = 'M8 3v8M4.5 7.5L8 11l3.5-3.5M3 13h10';
 const ICON_PLUS = 'M8 3v10M3 8h10';
 const ICON_LOGS = 'M2.5 3.5h11v9h-11zM5 7l2 1.5L5 10M8.5 10h2.5';
-const ICON_CHECK = 'M3 8.5l3.2 3L13 4.5';
 const ICON_DELETE = 'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4';
 const ICON_CONFIG = 'M3 4h10M3 8h10M3 12h10M6 2.5v3M10 6.5v3M5 10.5v3';
 const ICON_STORAGE = 'M3 4c0-1.1 2.2-2 5-2s5 .9 5 2-2.2 2-5 2-5-.9-5-2zM3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2';
-const ICON_AUDIT = 'M4 2.5h8a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM5.5 6h5M5.5 8.5h5M5.5 11h3';
+const ICON_HISTORY = 'M4 2.5h8a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM5.5 6h5M5.5 8.5h5M5.5 11h3';
 const ICON_USERS = 'M6 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM2 13.5c0-2 1.8-3.5 4-3.5s4 1.5 4 3.5M10.5 3.5a2 2 0 1 1 0 4M11 10c1.8 0 3 1.2 3 3';
-const ICON_PROFILE = 'M8 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM3 13.5c0-2.2 2.2-3.8 5-3.8s5 1.6 5 3.8';
-
-// A button with a text label.
-function button(label, className, onClick) {
-  const b = h('button', { class: className, type: 'button' }, label);
-  b.addEventListener('click', onClick);
-  return b;
-}
+const ICON_SETTINGS = 'M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1';
 
 // A button with a small picture in front of its label.
 function iconButton(label, pathData, className, onClick) {
@@ -98,30 +142,8 @@ function ageOf(iso) {
   return Math.floor(sec / 86400) + 'd';
 }
 
-function pageHead(title, description, ...actions) {
-  return h('header', { class: 'page-head' },
-    h('div', {}, h('h1', {}, title), description ? h('p', { class: 'desc' }, description) : null),
-    h('div', { class: 'page-actions' }, actions));
-}
-
-function sectionHead(title, description, ...actions) {
-  return h('div', { class: 'section-head' },
-    h('div', {}, h('h2', {}, title), description ? h('div', { class: 'sub' }, description) : null),
-    h('div', { class: 'page-actions' }, actions));
-}
-
-function field(label, control, hint) {
-  return h('label', { class: 'field' }, h('span', {}, label), control,
-    hint ? h('span', { class: 'hint' }, hint) : null);
-}
-
 function check(control, label) {
   return h('label', { class: 'check' }, control, label);
-}
-
-// A status dot: green for good, amber for in progress, red for broken.
-function dot(kind) {
-  return h('span', { class: 'dot' + (kind && kind !== 'ok' ? ' ' + kind : '') });
 }
 
 // design.md §5, "Usage": normal below 80 %, warning from 80 %, danger from 95 %.
@@ -139,14 +161,6 @@ function usageBar(label, text, pct) {
       h('span', { class: 'sub' }, label),
       h('span', { class: 'num' }, text + ' · ' + pct + '%')),
     h('div', { class: 'bar' }, fill));
-}
-
-function th(text, className) {
-  return h('th', { class: className || null }, text);
-}
-
-function emptyText(text) {
-  return h('div', { class: 'empty small' }, text);
 }
 
 // What the page shows in place of a table when kubectl could not answer.
@@ -172,8 +186,13 @@ function k3sVersionTag(v) {
 
 // ---------------------------------------------------------- api & dialogs
 
+// kit:begin api — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
 // One place for talking to the server. It never throws on an HTTP error: the
-// caller looks at ok / status / data.
+// caller looks at ok / status / data. data is always an object, and when ok is
+// false data.error always holds a sentence to show, so a caller never has to
+// guard against a missing body (OD-32). A 401 anywhere but the login itself
+// means the session is over (it expired, or somebody ended it), so it goes
+// back to the login page at once.
 async function api(method, path, body) {
   const options = { method };
   if (body !== undefined) {
@@ -187,14 +206,24 @@ async function api(method, path, body) {
     return { ok: false, status: 0, data: { error: 'Cannot reach the server.' } };
   }
   let data = null;
-  try { data = await resp.json(); } catch (err) { /* not JSON: data stays null */ }
+  try { data = await resp.json(); } catch (err) { /* no body, or not JSON */ }
+  if (!data || typeof data !== 'object') data = {};
+  if (!resp.ok && !data.error) data.error = 'Request failed (HTTP ' + resp.status + ').';
   if (resp.status === 401 && path !== '/api/login') sessionEnded();
   return { ok: resp.ok, status: resp.status, data };
 }
 
-function errorText(result) {
-  return (result.data && result.data.error) || 'Request failed (HTTP ' + result.status + ').';
+function sessionEnded() {
+  if (me) showLogin('Your session ended. Log in again.');
 }
+
+// The usual onSubmit of a dialog: send the request, and give back the error
+// sentence when it failed, or nothing when it worked.
+async function submitting(method, path, body) {
+  const r = await api(method, path, body);
+  return r.ok ? null : r.data.error;
+}
+// kit:end api
 
 // For the pages. Unlike api() this throws, because a page that cannot be loaded
 // is shown as "Cannot reach the server" by the loop.
@@ -263,10 +292,11 @@ async function streamTask(path, body, onLine) {
   return result;
 }
 
-// The clipboard API only works on https and localhost, and this dashboard is
-// usually opened over plain http on a LAN address. So when it refuses, a hidden
-// text box is selected and copied the old way. The box goes inside the open dialog
-// if there is one: the rest of the page cannot be focused while a dialog is modal.
+// kit:begin copy — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
+// The clipboard API only works on https and localhost, and a dashboard is often
+// opened over plain http on a LAN address. So when it refuses, a hidden text box
+// is selected and copied the old way. The box goes inside the open dialog if
+// there is one: the rest of the page cannot be focused while a dialog is modal.
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -283,7 +313,7 @@ async function copyText(text) {
 }
 
 function copyButton(label, getText) {
-  const b = h('button', { class: 'btn', type: 'button' }, icon(ICON_COPY), label);
+  const b = h('button', { class: 'btn btn-small', type: 'button' }, icon(ICON_COPY), label);
   b.addEventListener('click', async () => {
     const ok = await copyText(getText());
     b.replaceChildren(icon(ok ? ICON_CHECK : ICON_COPY), ok ? 'Copied' : 'Could not copy');
@@ -292,6 +322,12 @@ function copyButton(label, getText) {
   return b;
 }
 
+// A line to copy: the text, and a Copy button.
+function codeBlock(text) {
+  return h('div', { class: 'code-block' }, h('pre', {}, text), copyButton('Copy', () => text));
+}
+// kit:end copy
+
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const link = h('a', { href: url, download: filename });
@@ -299,10 +335,6 @@ function downloadBlob(blob, filename) {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function commandBlock(text) {
-  return h('div', { class: 'code-block' }, h('pre', {}, text), copyButton('Copy', () => text));
 }
 
 // ------------------------------------------------------ show-command mode (OD-02)
@@ -329,12 +361,12 @@ function setCommandsOn(on) {
 // A labelled code block with a Copy button: "Will run", "Ran", "By hand".
 function commandsBlock(label, lines) {
   if (!lines || lines.length === 0) return null;
-  return h('div', { class: 'cmd' }, h('div', { class: 'cmd-label' }, label), commandBlock(lines.join('\n')));
+  return h('div', { class: 'cmd' }, h('div', { class: 'cmd-label' }, label), codeBlock(lines.join('\n')));
 }
 
 // The commands that really ran, as the server reported them.
 function ranBlock(result) {
-  return commandsBlock('Ran', result && result.data && result.data.commands);
+  return commandsBlock('Ran', result.data.commands);
 }
 
 // "By hand" under a page's description: what filled the page (from the server),
@@ -352,7 +384,7 @@ function byHand(lists, related) {
   }
   return h('div', { class: 'cmd by-hand' },
     h('div', { class: 'cmd-label' }, 'By hand'),
-    commandBlock(lines.join('\n')),
+    codeBlock(lines.join('\n')),
     ranSomething
       ? h('div', { class: 'sub cmd-note' }, 'The first lines filled this page. The dashboard also adds -o json to read the answers: by hand you would leave it out.')
       : null);
@@ -417,12 +449,12 @@ function previewBlock(action, target) {
 
 // What an action answered: the commands that ran, then their output.
 function resultNodes(result) {
-  const output = result.ok ? (result.data && result.data.output) : errorText(result);
+  const output = result.ok ? result.data.output : result.data.error;
   return [ranBlock(result), output ? h('pre', { class: 'log log-short' }, output) : h('p', { class: 'sub' }, 'Done, with no output.')];
 }
 
 function resultDialog(title, result) {
-  openDialog({ title, fields: resultNodes(result), submitLabel: 'Close', cancelLabel: null, wide: true, onSubmit: async () => null });
+  openDialog({ title, body: resultNodes(result), submitLabel: 'Close', cancelLabel: null, wide: true, onSubmit: async () => null });
 }
 
 // A pop-up form on the browser's own <dialog> element: it traps focus, closes on
@@ -434,12 +466,12 @@ function resultDialog(title, result) {
 //   a string          an error to show, the dialog stays open
 //   an array of nodes success with a result to show (the join command)
 // keepOpen: on success the dialog stays open, for one that shows its own result.
-function openDialog({ title, fields, submitLabel, cancelLabel = 'Cancel', danger = false, wide = false, keepOpen = false, onSubmit }) {
+function openDialog({ title, body, submitLabel, cancelLabel = 'Cancel', danger = false, wide = false, keepOpen = false, onSubmit }) {
   const heading = h('h2', { class: 'dialog-title' }, title);
   const error = h('div', { class: 'form-error', role: 'alert' });
   const submit = h('button', { class: danger ? 'btn btn-danger' : 'btn btn-primary', type: 'submit' }, submitLabel);
   const cancel = cancelLabel ? button(cancelLabel, 'btn', () => dlg.close()) : h('span');
-  const form = h('form', {}, heading, fields, error, h('div', { class: 'dialog-actions' }, cancel, submit));
+  const form = h('form', {}, heading, body, error, h('div', { class: 'dialog-actions' }, cancel, submit));
   const dlg = h('dialog', { class: wide ? 'dialog dialog-wide' : 'dialog' }, form);
 
   form.addEventListener('submit', async (event) => {
@@ -475,7 +507,7 @@ function openDialog({ title, fields, submitLabel, cancelLabel = 'Cancel', danger
 }
 
 function messageDialog(title, text) {
-  openDialog({ title, fields: [h('p', {}, text)], submitLabel: 'OK', cancelLabel: null, onSubmit: async () => null });
+  openDialog({ title, body: [h('p', {}, text)], submitLabel: 'OK', cancelLabel: null, onSubmit: async () => null });
 }
 
 // "Delete X? ..." Dangerous actions always go through here and name the object
@@ -485,12 +517,12 @@ function messageDialog(title, text) {
 function confirmDialog({ title, message, confirmLabel, onConfirm, danger = true, preview = null }) {
   openDialog({
     title,
-    fields: [h('p', {}, message), preview],
+    body: [h('p', {}, message), preview],
     submitLabel: confirmLabel,
     danger,
     onSubmit: async () => {
       const result = await onConfirm();
-      return result.ok ? resultNodes(result) : errorText(result);
+      return result.ok ? resultNodes(result) : result.data.error;
     },
   });
 }
@@ -500,7 +532,7 @@ function confirmDialog({ title, message, confirmLabel, onConfirm, danger = true,
 function textDialog(title, text, commands) {
   const log = h('pre', { class: 'log' }, text);
   openDialog({
-    title, fields: [commandsBlock('Ran', commands), log],
+    title, body: [commandsBlock('Ran', commands), log],
     submitLabel: 'Close', cancelLabel: null, wide: true, onSubmit: async () => null,
   });
 }
@@ -510,12 +542,12 @@ async function describeDialog(title, path) {
   const log = h('pre', { class: 'log' }, 'Loading…');
   openDialog({
     title,
-    fields: [ran, log, h('p', { class: 'sub' }, 'Look at the Events at the bottom first: that is where Kubernetes says what went wrong.')],
+    body: [ran, log, h('p', { class: 'sub' }, 'Look at the Events at the bottom first: that is where Kubernetes says what went wrong.')],
     submitLabel: 'Close', cancelLabel: null, wide: true, onSubmit: async () => null,
   });
   const result = await api('GET', path);
   ran.replaceChildren(ranBlock(result) || '');
-  log.textContent = result.ok ? result.data.output : errorText(result);
+  log.textContent = result.ok ? result.data.output : result.data.error;
 }
 
 // A long task (install, upgrade, drain, join): a window with the live output.
@@ -549,25 +581,29 @@ function runTask(title, path, body) {
   });
 }
 
-// The menu of a row's "⋯" button. At most one is open, and while one is open the
-// page is not redrawn under it (see refresh).
+// kit:begin menu — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
+// The menu of a "⋯" button. At most one is open at a time.
 let openMenu = null;
 
 function closeMenu() {
   if (!openMenu) return;
   openMenu.menu.remove();
+  // so the user button does not stay marked as open
+  const trigger = openMenu.anchor.querySelector('[aria-expanded="true"]');
+  if (trigger) trigger.setAttribute('aria-expanded', 'false');
   openMenu = null;
 }
 
 // items: [{label, run, danger}]
-function rowMenu(items) {
+function rowMenu(items, label) {
   const anchor = h('div', { class: 'menu-anchor' });
-  const trigger = iconOnly('More actions', ICON_MORE, () => {
+  const trigger = h('button', { class: 'icon-button', type: 'button', title: label || 'More actions', 'aria-label': label || 'More actions' }, icon(ICON_MORE));
+  trigger.addEventListener('click', () => {
     const wasOpen = openMenu && openMenu.anchor === anchor;
     closeMenu();
     if (wasOpen) return;
     const menu = h('div', { class: 'menu', role: 'menu' },
-      items.map((item) => button(item.label, 'menu-item' + (item.danger ? ' danger-text' : ''), () => {
+      items.filter(Boolean).map((item) => button(item.label, 'menu-item' + (item.danger ? ' danger-text' : ''), () => {
         closeMenu();
         item.run();
       })));
@@ -584,6 +620,46 @@ document.addEventListener('mousedown', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeMenu();
 });
+// kit:end menu
+
+// kit:begin user — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
+// Copied from headnode web/app.js (renderUserBox) on 2026-12-04, OD-31.
+const PICTURE = '/sadaharu.jpg'; // the same picture for every user (headnode's D-69)
+
+function roleLabel(role) {
+  return role.charAt(0).toUpperCase() + role.slice(1);
+}
+
+// The user block at the bottom of the sidebar: picture, name and role as one
+// button. It opens a small menu with Profile and Log out, so a stray click
+// cannot log anyone out (headnode's docs/design.md).
+function userBlock() {
+  const anchor = h('div', { class: 'menu-anchor user-anchor' });
+  const trigger = h('button', { class: 'user user-button', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+    h('img', { class: 'avatar', src: PICTURE, alt: '' }),
+    h('div', { class: 'user-text' },
+      h('div', { class: 'user-name' }, me.username),
+      h('div', { class: 'sub' }, roleLabel(me.role))));
+  trigger.addEventListener('click', () => {
+    const wasOpen = openMenu && openMenu.anchor === anchor;
+    closeMenu();
+    if (wasOpen) return;
+    const profile = h('a', { class: 'menu-item', href: '#/profile', role: 'menuitem' }, 'Profile');
+    profile.addEventListener('click', () => closeMenu());
+    const logOut = button('Log out', 'menu-item danger-text', async () => {
+      closeMenu();
+      await api('POST', '/api/logout');
+      showLogin();
+    });
+    const menu = h('div', { class: 'menu user-menu', role: 'menu' }, profile, logOut);
+    anchor.append(menu);
+    openMenu = { anchor, menu };
+    trigger.setAttribute('aria-expanded', 'true');
+  });
+  anchor.append(trigger);
+  return anchor;
+}
+// kit:end user
 
 // Namespace chosen in the filter of Workloads, Pods and Network. "all" is every one.
 let nsFilter = 'all';
@@ -776,7 +852,7 @@ function cordonDialog(node, action) {
 function drainDialog(node) {
   openDialog({
     title: 'Drain ' + node.name + '?',
-    fields: [
+    body: [
       h('p', {}, 'The node is cordoned and its pods are moved to other nodes. Pods that belong to a DaemonSet stay, and data in emptyDir volumes is lost.'),
       h('p', { class: 'sub' }, 'Use this before you shut the machine down or upgrade it. Uncordon it afterwards to let pods come back.'),
       previewBlock('drain', { name: node.name }),
@@ -886,7 +962,7 @@ function addWorkerDialog(status) {
     sshStatus.textContent = 'Checking whether this server can reach SSH on ' + target + ':' + port + '…';
     const r = await api('GET', '/api/workers/reachable?host=' + encodeURIComponent(target) + '&port=' + encodeURIComponent(String(port)));
     if (seq !== probeSeq) return;
-    if (r.ok && r.data && r.data.reachable) {
+    if (r.ok && r.data.reachable) {
       sshGroup.hidden = false;
       sshStatus.textContent = '';
     } else {
@@ -905,7 +981,7 @@ function addWorkerDialog(status) {
   openDialog({
     title: 'Add worker node',
     wide: true,
-    fields: [
+    body: [
       h('p', { class: 'sub' }, 'The worker must be a Linux machine that can reach the control plane on 6443/tcp (and 51820/udp for WireGuard). It needs no k3s yet.'),
       h('div', { class: 'row' },
         field('Worker address', f.ip, 'The worker\'s LAN or node IP (--node-ip).'),
@@ -924,10 +1000,10 @@ function addWorkerDialog(status) {
     onSubmit: async () => {
       const result = await api('POST', '/api/workers/script', { ...worker(), password: f.authPassword.value });
       f.authPassword.value = '';
-      if (!result.ok) return errorText(result);
+      if (!result.ok) return result.data.error;
       return [
         h('p', {}, 'Run this on ' + f.ip.value.trim() + ' as root:'),
-        commandBlock(result.data.script),
+        codeBlock(result.data.script),
         !f.externalIP.value.trim()
           ? h('p', { class: 'sub' }, 'No public address was given: this worker is behind NAT and will dial out to the control plane over 6443/tcp and 51820/udp.')
           : null,
@@ -1005,14 +1081,14 @@ function scaleDialog(w, url) {
   const replicas = h('input', { class: 'input', type: 'number', min: '0', max: '100', value: String(w.desired), required: '' });
   openDialog({
     title: 'Scale ' + w.name,
-    fields: [
+    body: [
       field('Replicas', replicas, 'How many pods should run. 0 stops the workload without deleting it.'),
       livePreview('scale', () => ({ ...w, replicas: replicas.value }), [replicas]),
     ],
     submitLabel: 'Scale',
     onSubmit: async () => {
       const result = await api('POST', url + '/scale', { replicas: Number(replicas.value) });
-      return result.ok ? resultNodes(result) : errorText(result);
+      return result.ok ? resultNodes(result) : result.data.error;
     },
   });
 }
@@ -1039,7 +1115,7 @@ function imageDialog(w, url) {
   });
   openDialog({
     title: 'Change the image of ' + w.name,
-    fields: [
+    body: [
       w.containers.length > 1 ? field('Container', container) : null,
       field('New image', image, 'For example nginx:1.27-alpine, or your image with another commit SHA as its tag.'),
       livePreview('image', () => ({ ...w, container: container.value, image: image.value.trim() }), [image, container]),
@@ -1056,7 +1132,7 @@ function imageDialog(w, url) {
 function undoDialog(w, url) {
   openDialog({
     title: 'Undo the last change of ' + w.name + '?',
-    fields: [
+    body: [
       h('p', {}, 'The ' + w.kind + ' goes back to its previous revision (see History), and its pods are replaced one by one.'),
       previewBlock('undo', w),
     ],
@@ -1158,7 +1234,7 @@ function logsDialog(pod) {
     const query = new URLSearchParams({ container: container.value, tail: tail.value, previous: previous.checked ? 'true' : 'false' });
     const result = await api('GET', podURL(pod) + '/logs?' + query);
     ran.replaceChildren(ranBlock(result) || '');
-    log.textContent = result.ok ? (result.data.output || '(the log is empty)') : errorText(result);
+    log.textContent = result.ok ? (result.data.output || '(the log is empty)') : result.data.error;
     log.scrollTop = log.scrollHeight;
   };
   container.addEventListener('change', load);
@@ -1168,7 +1244,7 @@ function logsDialog(pod) {
   openDialog({
     title: 'Logs of ' + pod.name,
     wide: true,
-    fields: [
+    body: [
       h('div', { class: 'log-controls' },
         container, tail,
         check(previous, 'Before the last restart'),
@@ -1208,7 +1284,7 @@ function execDialog(pod) {
   openDialog({
     title: 'Run a command in ' + pod.name,
     wide: true,
-    fields: [
+    body: [
       several ? field('Container', container) : null,
       field('Command', command, 'No shell or pipes here; use single or double quotes for arguments with spaces (for example sh -c "echo a b").'),
       h('div', { class: 'manifest-actions' }, presetButtons),
@@ -1223,7 +1299,7 @@ function execDialog(pod) {
     onSubmit: async () => {
       const t = target();
       const result = await api('POST', podURL(pod) + '/exec', { container: t.container, command: t.command });
-      if (!result.ok) return errorText(result);
+      if (!result.ok) return result.data.error;
       output.replaceChildren(
         ranBlock(result) || '',
         h('div', { class: 'log-status ' + (result.data.exit_code === 0 ? 'sub' : 'danger') }, 'Exit code ' + result.data.exit_code),
@@ -1388,7 +1464,7 @@ function newConfigDialog(kind, namespaces) {
   openDialog({
     title: isSecret ? 'New Secret' : 'New ConfigMap',
     wide: true,
-    fields: [
+    body: [
       h('div', { class: 'row' }, field('Namespace', ns), field('Name', name)),
       field('Values', values, 'One KEY=value per line, like an .env file.'),
       preview,
@@ -1399,7 +1475,7 @@ function newConfigDialog(kind, namespaces) {
       const parsed = parseKeyValues(values.value);
       if (parsed.error) return parsed.error;
       const result = await api('POST', isSecret ? '/api/secrets' : '/api/configmaps', { namespace: ns.value, name: name.value.trim(), data: parsed.data });
-      return result.ok ? resultNodes(result) : errorText(result);
+      return result.ok ? resultNodes(result) : result.data.error;
     },
   });
 }
@@ -1502,14 +1578,14 @@ function newNamespaceDialog() {
   const name = h('input', { class: 'input', required: '', autocomplete: 'off', placeholder: 'my-project' });
   openDialog({
     title: 'New namespace',
-    fields: [
+    body: [
       field('Name', name, 'Lower-case letters, digits and "-".'),
       livePreview('create-namespace', () => ({ name: name.value.trim() || '<name>' }), [name]),
     ],
     submitLabel: 'Create',
     onSubmit: async () => {
       const result = await api('POST', '/api/namespaces', { name: name.value.trim() });
-      return result.ok ? resultNodes(result) : errorText(result);
+      return result.ok ? resultNodes(result) : result.data.error;
     },
   });
 }
@@ -1949,7 +2025,7 @@ function renderDeploy(d) {
   const apply = async (dryRun) => {
     const result = await api('POST', '/api/apply', { yaml: yaml.value, dry_run: dryRun });
     const title = result.ok ? (dryRun ? 'The manifest is valid' : 'Deployed') : 'The cluster refused the manifest';
-    textDialog(title, result.ok ? result.data.output : errorText(result), result.data && result.data.commands);
+    textDialog(title, result.ok ? result.data.output : result.data.error, result.data.commands);
   };
 
   const form = h('div', {},
@@ -2109,7 +2185,7 @@ function installDialog(s) {
 
   openDialog({
     title: 'Install k3s',
-    fields: [
+    body: [
       h('p', { class: 'sub' }, 'Makes this machine the control plane of a new cluster. It downloads the official installer, so it needs internet access.'),
       caddyNote,
       check(publicServer, 'Install for a public server (VPS behind Caddy)'),
@@ -2142,7 +2218,7 @@ function upgradeDialog(s) {
   const version = h('input', { class: 'input mono', value: s.default_version || '', required: '', autocomplete: 'off' });
   openDialog({
     title: 'Upgrade k3s',
-    fields: [
+    body: [
       h('p', {}, 'Now: ' + (s.version || 'unknown')),
       field('Upgrade to', version, 'For example v1.29.6+k3s1. Skip at most one minor version at a time.'),
       livePreview('upgrade', () => ({ version: version.value.trim() || '<version>' }), [version]),
@@ -2186,7 +2262,7 @@ function tokenDialog() {
   const password = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: '' });
   openDialog({
     title: 'Join token',
-    fields: [
+    body: [
       h('p', {}, 'A machine that has this token can join the cluster. Enter your password to see it.'),
       field('Password', password),
     ],
@@ -2194,10 +2270,10 @@ function tokenDialog() {
     onSubmit: async () => {
       const result = await api('POST', '/api/cluster/token', { password: password.value });
       password.value = '';
-      if (!result.ok) return errorText(result);
+      if (!result.ok) return result.data.error;
       return [
         h('p', {}, 'A machine that has this token can join the cluster. Treat it like a password.'),
-        commandBlock(result.data.token),
+        codeBlock(result.data.token),
         commandsBlock('By hand', ['cat /var/lib/rancher/k3s/server/node-token']),
       ];
     },
@@ -2210,7 +2286,7 @@ function kubeconfigDialog(s) {
   const password = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: '' });
   openDialog({
     title: 'Download kubeconfig',
-    fields: [
+    body: [
       h('p', {}, 'The file that lets kubectl on another computer manage this cluster. It gives full control: keep it private.'),
       field('Server address', server, 'k3s writes 127.0.0.1, which only works on this machine. This domain or IP replaces it.'),
       field('Password', password, 'Enter your password again to download cluster-admin credentials.'),
@@ -2248,7 +2324,7 @@ function kubeconfigDialog(s) {
 
 async function configDialog() {
   const result = await api('GET', '/api/cluster/config');
-  textDialog('/etc/rancher/k3s/config.yaml', result.ok ? result.data.output : errorText(result), result.data && result.data.commands);
+  textDialog('/etc/rancher/k3s/config.yaml', result.ok ? result.data.output : result.data.error, result.data.commands);
 }
 
 function traefikDialog(s) {
@@ -2256,7 +2332,7 @@ function traefikDialog(s) {
   openDialog({
     title: enable ? 'Turn Traefik on?' : 'Turn Traefik off?',
     danger: enable && !!s.caddy_running,
-    fields: [
+    body: [
       h('p', {}, enable
         ? 'Traefik is deployed again and uses ports 80 and 443 on every node. k3s restarts.'
         : 'Traefik is removed, which frees ports 80 and 443 on every node for your own pods. Ingresses stop working. k3s restarts.'),
@@ -2277,7 +2353,7 @@ function fastNodeDialog(s) {
   const enable = !s.fast_node_monitor;
   openDialog({
     title: enable ? 'Turn fast node detection on?' : 'Turn fast node detection off?',
-    fields: [h('p', {}, enable
+    body: [h('p', {}, enable
       ? 'The cluster marks a dead node Not ready after about 16 seconds instead of 40. The frequent checks cost a little more CPU on the control plane. k3s restarts.'
       : 'Back to Kubernetes\' own timing: a dead node is noticed after about 40 seconds. k3s restarts.'),
       previewBlock('fast-node', { enable })],
@@ -2294,7 +2370,7 @@ function uninstallDialog() {
   openDialog({
     title: 'Uninstall k3s?',
     danger: true,
-    fields: [
+    body: [
       h('p', {}, 'k3s is stopped and removed from this machine, together with /etc/rancher/k3s and /var/lib/rancher/k3s: every workload and the whole cluster state on this control plane are lost.'),
       h('p', { class: 'sub' }, 'The workers are not touched. Run /usr/local/bin/k3s-agent-uninstall.sh on each of them to remove k3s there too.'),
       field('Password', password, 'Enter your password again to confirm uninstalling the cluster.'),
@@ -2310,166 +2386,169 @@ function uninstallDialog() {
   });
 }
 
-// ----------------------------------------------------------------- Audit
-
-const AUDIT_PAGE_SIZE = 50;
-let auditFilter = '';
-let auditOffset = 0;
-
-async function loadAudit() {
-  const q = new URLSearchParams({
-    q: auditFilter,
-    limit: String(AUDIT_PAGE_SIZE),
-    offset: String(auditOffset),
-  });
-  return fetchJSON('/api/audit?' + q);
-}
-
-function formatAuditTime(iso) {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (isNaN(d)) return iso;
-  const pad = (n) => String(n).padStart(2, '0');
-  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
-    + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
-}
-
-function formatUnixTime(sec) {
-  if (!sec) return '—';
-  return formatAuditTime(new Date(sec * 1000).toISOString());
-}
-
-function renderAudit(d) {
-  const items = d.items || [];
-  const total = typeof d.total === 'number' ? d.total : items.length;
-  const head = pageHead('Audit', 'Every change, task, login and failed login recorded by the dashboard.',
-    iconButton('Refresh', ICON_REFRESH, 'btn', refreshNow));
-
-  const filter = h('input', {
-    class: 'input input-small', type: 'search', value: auditFilter,
-    placeholder: 'Filter user, action, command…', 'aria-label': 'Filter audit log',
-  });
-  filter.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-      auditFilter = filter.value;
-      auditOffset = 0;
-      refreshNow();
-    }
-  });
-  const searchBtn = button('Filter', 'btn btn-small', () => {
-    auditFilter = filter.value;
-    auditOffset = 0;
-    refreshNow();
-  });
-  const newerBtn = button('Newer', 'btn btn-small', () => {
-    auditOffset = Math.max(0, auditOffset - AUDIT_PAGE_SIZE);
-    refreshNow();
-  });
-  newerBtn.disabled = auditOffset === 0;
-  const olderBtn = button('Older', 'btn btn-small', () => {
-    auditOffset += AUDIT_PAGE_SIZE;
-    refreshNow();
-  });
-  olderBtn.disabled = auditOffset + items.length >= total;
-
-  const pillText = total === 0
-    ? '0 entries'
-    : (auditOffset + 1) + '–' + (auditOffset + items.length) + ' of ' + count(total, 'entry', 'entries');
-
-  const rows = items.map((e) => {
-    const kind = e.status === 'ok' ? 'ok' : (e.status === 'refused' ? 'warn' : 'bad');
-    const cmds = e.commands && e.commands.length > 0
-      ? e.commands.map((c) => h('div', {}, c))
-      : h('span', { class: 'sub' }, '—');
-    return h('tr', { class: e.status !== 'ok' ? 'warning-event' : null },
-      h('td', { class: 'mono num', title: e.time }, formatAuditTime(e.time)),
-      h('td', {}, e.user ? h('span', { class: 'name' }, e.user) : h('span', { class: 'sub' }, '—')),
-      h('td', { class: 'wrap' },
-        h('div', {}, dot(kind), e.action),
-        e.detail ? h('div', { class: 'sub' }, e.detail) : null),
-      h('td', { class: 'mono wrap' }, cmds),
-      h('td', { class: 'mono col-hide' }, e.ip || '—'));
-  });
-
-  return [
-    head,
-    h('div', { class: 'toolbar' }, filter, searchBtn, h('span', { class: 'pill' }, pillText), newerBtn, olderBtn),
-    items.length === 0 ? emptyText('No matching audit entries.') : h('table', {},
-      h('thead', {}, h('tr', {},
-        th('Time'), th('User'), th('Action'), th('Commands'), th('Address', 'col-hide'))),
-      h('tbody', {}, rows)),
-  ];
-}
-
-// ----------------------------------------------------------------- Users
+// ------------------------------------------------------------ Accounts
 
 const ROLE_HELP = {
-  viewer: 'Read-only access to cluster views, logs and audit.',
+  viewer: 'Read-only access to cluster views, logs and history.',
   operator: 'Everything a viewer can do, plus daily cluster operations (scale, deploy, exec, cordon/drain).',
   admin: 'Full cluster and host control (install, upgrade, uninstall, credentials, node delete) and user management.',
 };
 
-function roleSelect(value) {
-  const select = h('select', { class: 'input' },
-    h('option', { value: 'viewer' }, 'viewer — read-only'),
-    h('option', { value: 'operator' }, 'operator — cluster operations'),
-    h('option', { value: 'admin' }, 'admin — full control & users'));
-  select.value = value || 'viewer';
-  return select;
+// The words for the Action column of History. A k3s line ("POST /api/nodes/n1/cordon")
+// has no entry on purpose: the kit shows the action as it is.
+const ACTION_TEXT = {
+  'login': 'Login',
+  'logout': 'Logout',
+  'unauthenticated': 'Request without a login',
+  'self': 'Own account',
+  'view': 'View',
+  'operate': 'Operate',
+  'cluster.admin': 'Run the cluster',
+  'users.manage': 'Manage users',
+  'settings.manage': 'Change settings',
+  'user.create': 'Create user',
+  'user.role': 'Change role',
+  'user.password.reset': 'Reset password',
+  'user.totp.reset': 'Reset authenticator',
+  'user.disable': 'Disable user',
+  'user.enable': 'Enable user',
+  'password.change': 'Change own password',
+  'sessions.revoke_others': 'Sign out other sessions',
+  'totp.reset': 'Reset own authenticator',
+  'totp.enable': 'Set up authenticator',
+  'settings.links': 'Other dashboards changed',
+};
+const RESULT_CLASS = { ok: 'st-ok', refused: 'st-refused', failed: 'st-failed' };
+
+// The Details cell of a History line. A k3s action's detail is the message, then
+// one "$ command" line per command that ran; the commands are shown in the mono
+// font so they stand apart from the message.
+function detailCell(e) {
+  const detail = e.detail || '';
+  if (!detail.includes('\n') && !detail.startsWith('$ ')) return detail;
+  return detail.split('\n').map((line) =>
+    line.startsWith('$ ') ? h('div', { class: 'mono' }, line) : h('div', {}, line));
 }
 
-async function loadUsers() {
-  return api('GET', '/api/users');
+// The kit's pages call this to draw the current page again after a change.
+function route() {
+  if (!me) return;
+  lastKey = null;
+  refresh(true);
 }
 
-function renderUsers(r) {
-  const head = pageHead('Users', 'Accounts that can log in and their global role.',
-    isAdmin() ? iconButton('Create user', ICON_PLUS, 'btn btn-primary', createUserDialog) : null);
-  if (!r.ok) return [head, h('div', { class: 'notice' }, errorText(r))];
-  const users = r.data.users || [];
+// kit:begin account — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
+// The pages for the accounts: History, Users and Profile. Each tool keeps its
+// own words for them (ROLE_HELP, ACTION_TEXT, RESULT_CLASS, detailCell).
+function notice(text) {
+  return h('div', { class: 'notice' }, text);
+}
 
+function when(unixSeconds) {
+  return unixSeconds ? new Date(unixSeconds * 1000).toLocaleString() : '—';
+}
+
+// History: who did what, newest first, 50 at a time.
+async function historyPage(container) {
+  const body = h('tbody');
+  const more = button('Load more', 'btn', () => load());
+  more.hidden = true;
+  const status = h('div');
+  let before = 0;
+
+  container.replaceChildren(
+    pageHead('History', 'Who did what, and how it ended. Refused attempts are here too.'),
+    status,
+    h('table', {},
+      h('thead', {}, h('tr', {}, th('When'), th('Who'), th('What'), th('Target'), th('Result'), th('Details'))),
+      body),
+    h('div', { class: 'toolbar' }, more));
+
+  async function load() {
+    more.disabled = true;
+    const r = await api('GET', '/api/history?limit=50' + (before ? '&before=' + before : ''));
+    more.disabled = false;
+    if (!r.ok) {
+      status.replaceChildren(notice(r.data.error));
+      return;
+    }
+    status.replaceChildren();
+    for (const e of r.data.events) {
+      body.append(h('tr', {},
+        h('td', { class: 'num' }, when(e.at)),
+        h('td', { title: e.ip || null }, e.username || h('span', { class: 'sub' }, 'not logged in')),
+        h('td', {}, ACTION_TEXT[e.action] || e.action),
+        h('td', {}, e.target),
+        h('td', {}, h('span', { class: RESULT_CLASS[e.result] || '' }, e.result)),
+        h('td', { class: 'wrap sub' }, detailCell(e))));
+      before = e.id;
+    }
+    more.hidden = !r.data.more;
+    if (body.children.length === 0) status.replaceChildren(emptyText('Nothing has happened yet.'));
+  }
+  await load();
+}
+
+const ROLES = ['viewer', 'operator', 'admin'];
+
+function roleSelect(current) {
+  return h('select', { class: 'input' },
+    ROLES.map((role) => h('option', { value: role, selected: role === current }, role + ' — ' + ROLE_HELP[role])));
+}
+
+async function usersPage(container) {
+  const r = await api('GET', '/api/users');
+  if (!r.ok) {
+    container.replaceChildren(pageHead('Users'), notice(r.data.error));
+    return;
+  }
+  const users = r.data.users;
+
+  // Nobody changes their own account here: the server refuses it as well, and
+  // the menu is simply not offered for the row of the person looking.
   const rows = users.map((u) => {
-    const isMe = me && u.id === me.id;
+    const isMe = u.id === me.id;
+    const base = '/api/users/' + u.id;
     return h('tr', {},
-      h('td', {}, h('span', { class: 'name' }, u.username), isMe ? [' ', tag('you')] : null),
-      h('td', {}, tag(u.role)),
+      h('td', { class: 'name' }, u.username, isMe ? h('span', { class: 'tag' }, 'you') : null),
+      h('td', {}, u.role),
       h('td', {}, dot(u.disabled ? 'off' : 'ok'), u.disabled ? 'Disabled' : 'Active'),
-      h('td', { class: 'sub col-hide' }, u.totp_enabled ? 'Enabled' : 'Pending'),
-      h('td', { class: 'sub num col-hide' }, formatUnixTime(u.created_at)),
+      h('td', { class: 'sub' }, u.totp_enabled ? 'Enabled' : 'Not set up'),
+      h('td', { class: 'num sub' }, when(u.created_at)),
       h('td', { class: 'col-act' }, isMe ? null : rowMenu([
         { label: 'Change role…', run: () => changeRoleDialog(u) },
-        { label: 'Reset password…', run: () => resetUserPasswordDialog(u) },
-        { label: 'Reset OTP…', danger: true, run: () => resetUserTOTPDialog(u) },
+        { label: 'Reset password…', run: () => resetPasswordDialog(u) },
+        { label: 'Reset OTP…', run: () => resetOTPDialog(u) },
         u.disabled
-          ? { label: 'Enable', run: async () => { await api('POST', '/api/users/' + u.id + '/enable'); refreshNow(); } }
-          : { label: 'Disable…', danger: true, run: () => disableUserDialog(u) },
+          ? { label: 'Enable', run: async () => { await api('POST', base + '/enable'); route(); } }
+          : { label: 'Disable…', danger: true, run: () => disableDialog(u) },
       ])));
   });
 
-  return [
-    head,
-    h('div', { class: 'toolbar' }, h('span', { class: 'pill' }, count(users.length, 'user'))),
+  container.replaceChildren(
+    pageHead('Users', 'The people who can log in, and what each may do.',
+      button('Create user', 'btn btn-primary', createUserDialog)),
     h('table', {},
-      h('thead', {}, h('tr', {}, th('Name'), th('Role'), th('Status'), th('Authenticator', 'col-hide'), th('Created', 'col-hide'), th('Action', 'col-act'))),
-      h('tbody', {}, rows)),
-  ];
+      h('thead', {}, h('tr', {}, th('Name'), th('Role'), th('Status'), th('OTP'), th('Created'), th('', 'col-act'))),
+      h('tbody', {}, rows)));
 }
 
 function createUserDialog() {
-  const name = h('input', { class: 'input', type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: '' });
-  const password = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', required: '' });
+  const name = input({ type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: '' });
+  const password = input({ type: 'password', autocomplete: 'new-password', required: '' });
   const role = roleSelect('viewer');
   openDialog({
     title: 'Create user',
-    fields: [
-      field('User name', name, 'Lowercase letters, digits, dot, dash or underscore.'),
-      field('Password', password, '10 to 72 characters. They can change it on their Profile page.'),
+    submitLabel: 'Create',
+    body: [
+      field('Username', name, 'Lowercase letters, digits, dot, dash or underscore.'),
+      field('Password', password, 'At least 10 characters. Tell them to change it on their Profile page. They set up an authenticator app at their first login.'),
       field('Role', role),
     ],
-    submitLabel: 'Create',
     onSubmit: async () => {
-      const r = await api('POST', '/api/users', { username: name.value, password: password.value, role: role.value });
-      return r.ok ? null : errorText(r);
+      const message = await submitting('POST', '/api/users', { username: name.value, password: password.value, role: role.value });
+      if (!message) route();
+      return message;
     },
   });
 }
@@ -2478,146 +2557,183 @@ function changeRoleDialog(u) {
   const role = roleSelect(u.role);
   openDialog({
     title: 'Change role of ' + u.username,
-    fields: [field('Role', role)],
     submitLabel: 'Change role',
+    body: [field('Role', role)],
     onSubmit: async () => {
-      const r = await api('POST', '/api/users/' + u.id + '/role', { role: role.value });
-      return r.ok ? null : errorText(r);
+      const message = await submitting('POST', '/api/users/' + u.id + '/role', { role: role.value });
+      if (!message) route();
+      return message;
     },
   });
 }
 
-function resetUserPasswordDialog(u) {
-  const password = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', required: '' });
+function resetPasswordDialog(u) {
+  const password = input({ type: 'password', autocomplete: 'new-password', required: '' });
   openDialog({
-    title: 'Reset password for ' + u.username,
-    fields: [
-      h('p', {}, 'They are signed out everywhere immediately and must log in with the new password.'),
-      field('New password', password, '10 to 72 characters.'),
-    ],
+    title: 'Reset the password of ' + u.username,
     submitLabel: 'Reset password',
+    body: [
+      h('p', {}, 'They are signed out everywhere at once, and log in with the new password.'),
+      field('New password', password, 'At least 10 characters.'),
+    ],
     onSubmit: async () => {
-      const r = await api('POST', '/api/users/' + u.id + '/password', { password: password.value });
-      return r.ok ? null : errorText(r);
+      const message = await submitting('POST', '/api/users/' + u.id + '/password', { password: password.value });
+      if (!message) route();
+      return message;
     },
   });
 }
 
-function disableUserDialog(u) {
-  openDialog({
-    title: 'Disable ' + u.username + '?',
-    danger: true,
-    fields: [h('p', {}, 'They are signed out immediately and cannot log in until enabled again. Their audit history stays.')],
-    submitLabel: 'Disable',
-    onSubmit: async () => {
-      const r = await api('POST', '/api/users/' + u.id + '/disable');
-      return r.ok ? null : errorText(r);
-    },
-  });
-}
-
-function resetUserTOTPDialog(u) {
+function resetOTPDialog(u) {
   openDialog({
     title: 'Reset authenticator for ' + u.username + '?',
-    danger: true,
-    fields: [
-      h('p', {}, 'Their authenticator is cleared and all active sessions end immediately. They will set up a new authenticator on their next login.'),
-    ],
     submitLabel: 'Reset OTP',
+    danger: true,
+    body: [h('p', {}, 'They are signed out everywhere at once and must set up a new authenticator app on their next login.')],
     onSubmit: async () => {
-      const r = await api('POST', '/api/users/' + u.id + '/totp-reset');
-      return r.ok ? null : errorText(r);
+      const message = await submitting('POST', '/api/users/' + u.id + '/totp-reset');
+      if (!message) route();
+      return message;
     },
   });
 }
 
-// --------------------------------------------------------------- Profile
-
-async function loadProfile() {
-  return api('GET', '/api/me/sessions');
-}
-
-function renderProfile(r) {
-  const sessions = r.ok ? (r.data.sessions || []) : [];
-  const others = sessions.filter((s) => !s.current).length;
-  const revokeOthers = button('Sign out everywhere else', 'btn btn-small', async () => {
-    revokeOthers.disabled = true;
-    await api('POST', '/api/me/sessions/revoke-others');
-    refreshNow();
+function disableDialog(u) {
+  openDialog({
+    title: 'Disable ' + u.username + '?',
+    submitLabel: 'Disable',
+    danger: true,
+    body: [h('p', {}, 'They are signed out at once and cannot log in until you enable them again. Their History stays.')],
+    onSubmit: async () => {
+      const message = await submitting('POST', '/api/users/' + u.id + '/disable');
+      if (!message) route();
+      return message;
+    },
   });
-  revokeOthers.disabled = others === 0;
-
-  return [
-    pageHead('Profile', 'Your account, password, authenticator and active sessions.'),
-    h('dl', { class: 'facts' },
-      h('dt', {}, 'User name'), h('dd', {}, h('span', { class: 'name' }, me.username)),
-      h('dt', {}, 'Role'), h('dd', {}, tag(me.role), h('span', { class: 'sub' }, ROLE_HELP[me.role] || '')),
-      h('dt', {}, 'Password'), h('dd', {}, button('Change password…', 'btn btn-small', changeOwnPasswordDialog)),
-      h('dt', {}, 'Two-factor authentication'), h('dd', {},
-        h('span', {}, dot('ok'), 'Enabled (TOTP)'),
-        button('Reset authenticator…', 'btn btn-small', resetOwnTOTPDialog))),
-    sectionHead('Active sessions', 'Sessions expire seven days after login.', revokeOthers),
-    !r.ok ? h('div', { class: 'notice' }, errorText(r)) : h('table', {},
-      h('thead', {}, h('tr', {}, th('Signed in'), th('Last used'), th('Address', 'col-hide'), th('Browser', 'col-hide'), th('Action', 'col-act'))),
-      h('tbody', {}, sessions.map((s) => h('tr', {},
-        h('td', { class: 'mono num' }, formatUnixTime(s.created_at), s.current ? [' ', tag('this one')] : null),
-        h('td', { class: 'mono num' }, formatUnixTime(s.last_used_at)),
-        h('td', { class: 'mono col-hide' }, s.ip || '—'),
-        h('td', { class: 'sub wrap col-hide', title: s.user_agent || '' }, (s.user_agent || '—').slice(0, 60)),
-        h('td', { class: 'col-act' }, s.current ? null : button('Revoke', 'btn btn-small btn-danger-text', async () => {
-          await api('DELETE', '/api/me/sessions/' + s.id);
-          refreshNow();
-        })))))),
-  ];
 }
 
-function changeOwnPasswordDialog() {
-  const current = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: '' });
-  const next = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', required: '' });
-  const again = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', required: '' });
+async function profilePage(container) {
+  const r = await api('GET', '/api/me/sessions');
+  const sessions = r.ok ? r.data.sessions : [];
+
+  const others = sessions.filter((s) => !s.current).length;
+  const signOutOthers = button('Sign out everywhere else', 'btn', async () => {
+    signOutOthers.disabled = true;
+    await api('POST', '/api/me/sessions/revoke-others');
+    route();
+  });
+  signOutOthers.disabled = others === 0;
+
+  container.replaceChildren(
+    pageHead('Profile'),
+    h('dl', { class: 'facts' },
+      h('dt', {}, 'Username'), h('dd', {}, me.username),
+      h('dt', {}, 'Role'), h('dd', {}, me.role, h('span', { class: 'sub' }, ' — ' + ROLE_HELP[me.role])),
+      h('dt', {}, 'Password'), h('dd', {}, button('Change password…', 'btn btn-small', changePasswordDialog)),
+      h('dt', {}, 'Two-factor authentication'), h('dd', {},
+        me.totp_enabled ? 'Enabled (TOTP)' : 'Not set up',
+        me.totp_enabled ? button('Reset authenticator…', 'btn btn-small', resetMyTOTPDialog) : null)),
+    sectionHead('Sessions', 'Where you are logged in. A session ends after seven days.', signOutOthers),
+    r.ok
+      ? h('table', {},
+        h('thead', {}, h('tr', {}, th('Signed in'), th('Last used'), th('From'), th('Browser'))),
+        h('tbody', {}, sessions.map((s) => h('tr', {},
+          h('td', { class: 'num' }, when(s.created_at), s.current ? h('span', { class: 'tag' }, 'this one') : null),
+          h('td', { class: 'num' }, when(s.last_used_at)),
+          h('td', {}, s.ip),
+          h('td', { class: 'wrap sub', title: s.user_agent }, s.user_agent.slice(0, 60))))))
+      : notice(r.data.error));
+}
+
+function changePasswordDialog() {
+  const current = input({ type: 'password', autocomplete: 'current-password', required: '' });
+  const next = input({ type: 'password', autocomplete: 'new-password', required: '' });
+  const again = input({ type: 'password', autocomplete: 'new-password', required: '' });
   openDialog({
     title: 'Change your password',
-    fields: [
-      h('p', { class: 'sub' }, 'Other browsers signed into your account will be signed out.'),
+    submitLabel: 'Change password',
+    body: [
       field('Current password', current),
-      field('New password', next, '10 to 72 characters.'),
+      field('New password', next, 'At least 10 characters. Your other sessions are signed out.'),
       field('New password again', again),
     ],
-    submitLabel: 'Change password',
     onSubmit: async () => {
       if (next.value !== again.value) return 'The two new passwords are not the same.';
-      const r = await api('POST', '/api/me/password', { current: current.value, new: next.value });
-      current.value = '';
-      if (!r.ok) return errorText(r);
-      return null;
+      const message = await submitting('POST', '/api/me/password', { current: current.value, new: next.value });
+      if (!message) route();
+      return message;
     },
   });
 }
 
-function resetOwnTOTPDialog() {
-  const password = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: '' });
-  const code = h('input', {
-    class: 'input mono', type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code',
-    maxlength: '12', placeholder: '123456', required: '',
-  });
+function resetMyTOTPDialog() {
+  const password = input({ type: 'password', autocomplete: 'current-password', required: '' });
+  const code = codeInput();
   openDialog({
-    title: 'Reset authenticator',
-    danger: true,
-    fields: [
-      h('p', {}, 'All active sessions end immediately and you will set up a new authenticator on your next login.'),
-      field('Current password', password),
-      field('One-time code', code, 'Enter the current 6-digit code from your authenticator app.'),
-    ],
+    title: 'Reset your authenticator',
     submitLabel: 'Reset authenticator',
+    danger: true,
+    body: [
+      h('p', {}, 'This signs you out everywhere and clears your current authenticator key. You will set up a new authenticator on your next login.'),
+      field('Current password', password),
+      field('Current one-time code', code, 'Enter the 6-digit code from your current authenticator app.'),
+    ],
     onSubmit: async () => {
-      const r = await api('POST', '/api/me/totp/reset', { password: password.value, code: code.value.trim() });
-      password.value = '';
-      code.value = '';
-      if (!r.ok) return errorText(r);
-      showLogin('Authenticator reset. Log in to set up a new authenticator.');
-      return null;
+      const message = await submitting('POST', '/api/me/totp/reset', { password: password.value, code: code.value });
+      if (!message) showLogin('Your authenticator was reset. Log in to set up a new one.');
+      return message;
     },
   });
+}
+// kit:end account
+
+// -------------------------------------------------------------- Settings
+
+// Nothing to fetch: the addresses came with /api/me. The page is static, so the
+// poll never redraws the form under the admin's hands.
+async function loadSettings() {
+  return null;
+}
+
+function renderSettings() {
+  if (!isAdmin()) return [h('div', { class: 'notice' }, 'Only admins can change the settings.')];
+  const links = (me && me.links) || {};
+  const inputs = OTHER_DASHBOARDS.map(([key]) => h('input', {
+    class: 'input', type: 'url', placeholder: 'https://…', autocomplete: 'off', value: links[key] || '',
+  }));
+  const message = h('div', { role: 'status' });
+  const save = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Save');
+  const form = h('form', {},
+    OTHER_DASHBOARDS.map(([, label], i) => field(label + ' address', inputs[i])),
+    h('p', { class: 'sub' }, 'Only https:// addresses. An empty field hides that link for everybody.'),
+    message,
+    h('div', { class: 'page-actions' }, save));
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const body = {};
+    OTHER_DASHBOARDS.forEach(([key], i) => { body[key] = inputs[i].value; });
+    save.disabled = true;
+    const result = await api('POST', '/api/settings/links', body);
+    save.disabled = false;
+    if (!result.ok) {
+      message.className = 'form-error';
+      message.textContent = result.data.error;
+      return;
+    }
+    me.links = {};
+    for (const [key, value] of Object.entries(result.data)) {
+      if (value) me.links[key] = value;
+    }
+    OTHER_DASHBOARDS.forEach(([key], i) => { inputs[i].value = me.links[key] || ''; });
+    renderNav();
+    message.className = 'sub';
+    message.textContent = 'Saved.';
+  });
+  return [
+    pageHead('Settings', 'Where the other dashboards of this installation are.'),
+    h('h2', {}, 'Other dashboards'),
+    form,
+  ];
 }
 
 // --------------------------------------------------------------- sidebar
@@ -2638,17 +2754,42 @@ function navItems() {
     { label: 'Tools' },
     canOperate() ? { href: '#/deploy', label: 'Deploy', icon: ICON_DEPLOY } : null,
     { href: '#/cluster', label: 'Cluster', icon: ICON_CLUSTER },
-    { href: '#/audit', label: 'Audit', icon: ICON_AUDIT },
+    { href: '#/history', label: 'History', icon: ICON_HISTORY },
     isAdmin() ? { href: '#/users', label: 'Users', icon: ICON_USERS } : null,
-    { href: '#/profile', label: 'Profile', icon: ICON_PROFILE },
+    isAdmin() ? { href: '#/settings', label: 'Settings', icon: ICON_SETTINGS } : null,
   ].filter(Boolean);
 }
+
+// The other dashboards this tool links to, in sidebar order: settings key and label.
+const OTHER_DASHBOARDS = [
+  ['headnode_url', 'Headnode'],
+  ['infra_url', 'Infra-node'],
+  ['factory_url', 'Factory-node'],
+];
+
+// kit:begin links — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
+// An address goes into an href only when it is https: the server checks the
+// same when it is saved, and this keeps a bad value from ever becoming a link.
+function safeDashboardURL(url) {
+  return typeof url === 'string' && /^https:\/\/[^\s]+$/.test(url) ? url : '';
+}
+
+// The links under the nav: other apps, so each opens in a new tab. Nothing
+// when none is set. OTHER_DASHBOARDS is the tool's own list.
+function otherDashboardLinks() {
+  const links = (me && me.links) || {};
+  const items = OTHER_DASHBOARDS
+    .filter(([key]) => safeDashboardURL(links[key]))
+    .map(([key, label]) => h('a', { href: links[key], target: '_blank', rel: 'noopener noreferrer' }, icon(ICON_EXTERNAL), label + ' ↗'));
+  return items.length > 0 ? [h('div', { class: 'nav-label' }, 'Other dashboards'), ...items] : [];
+}
+// kit:end links
 
 function renderNav() {
   const active = currentRoute().nav;
   document.getElementById('nav').replaceChildren(...navItems().map((item) => item.href
     ? h('a', { href: item.href, class: item.href === active ? 'active' : null }, icon(item.icon), item.label)
-    : h('div', { class: 'nav-label' }, item.label)));
+    : h('div', { class: 'nav-label' }, item.label)), ...otherDashboardLinks());
 }
 
 // "v1.28.10+k3s1 · running" under the name at the top of the sidebar.
@@ -2670,138 +2811,133 @@ async function loadServerLine() {
 const view = document.getElementById('view');
 let me = null; // logged-in user from /api/me
 
+// kit:begin login — from otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync
+// The tool's name and logo, read from the sidebar, so the login screens show
+// each tool's own (OD-35) and this code names none.
+function toolName() {
+  return document.querySelector('.sidebar .org-text').firstElementChild.textContent.trim();
+}
+
+function loginHeading() {
+  const logo = document.querySelector('.sidebar .org-logo');
+  return h('div', { class: 'org' }, h('img', { class: 'org-logo', src: logo.getAttribute('src'), alt: '' }), toolName());
+}
+
+function codeInput() {
+  return input({ type: 'text', name: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '12', placeholder: '123456', required: '' });
+}
+
+// The second step of a login: the password again with the one-time code. The
+// password is held only in this closure, never stored.
+function submitCode(form, username, password, code, error, submit) {
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    error.textContent = '';
+    const r = await api('POST', '/api/login', { username, password, code: code.value.trim() });
+    if (!r.ok) {
+      error.textContent = r.data.error;
+      code.value = '';
+      code.focus();
+      submit.disabled = false;
+      return;
+    }
+    me = r.data;
+    showApp();
+  });
+}
+
+// The login page: the sidebar is hidden (body.logged-out) and the card sits on
+// the app background. Every account has two-factor authentication (OD-22), so
+// a right password leads to the code step, or to setting it up the first time.
 function showLogin(message) {
   me = null;
-  routeId++;
-  lastKey = null;
-  inFlight = -1;
   closeMenu();
+  leaveApp();
+  document.title = 'Log in · ' + toolName();
   document.body.classList.add('logged-out');
   document.querySelectorAll('dialog').forEach((d) => d.close());
-  document.title = 'Log in · orchestra-node';
   document.getElementById('nav').replaceChildren();
   document.getElementById('sidebar-foot').replaceChildren();
   document.getElementById('server-line').textContent = '';
 
-  function showCredentialsStep(initialUsername, initialMessage) {
-    const name = h('input', {
-      class: 'input', type: 'text', name: 'username', autocomplete: 'username',
-      autocapitalize: 'none', spellcheck: 'false', required: '', value: initialUsername || '',
-    });
-    const password = h('input', { class: 'input', type: 'password', name: 'password', autocomplete: 'current-password', required: '' });
-    const error = h('div', { class: 'form-error', role: 'alert' }, initialMessage || '');
-    const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Log in');
-    const form = h('form', { class: 'login' },
-      h('h1', {}, 'orchestra-node'),
-      h('p', { class: 'desc' }, 'Log in to manage this cluster.'),
-      field('User name', name),
-      field('Password', password),
-      error, submit);
+  const name = input({ type: 'text', name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: '' });
+  const password = input({ type: 'password', name: 'password', autocomplete: 'current-password', required: '' });
+  const error = h('div', { class: 'form-error', role: 'alert' }, message || '');
+  const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Log in');
+  const form = h('form', { class: 'login' },
+    loginHeading(),
+    field('Username', name),
+    field('Password', password),
+    error, submit);
 
-    form.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      submit.disabled = true;
-      error.textContent = '';
-      const username = name.value;
-      const secretPassword = password.value;
-      const r = await api('POST', '/api/login', { username, password: secretPassword });
-      if (!r.ok) {
-        error.textContent = errorText(r);
-        password.value = '';
-        submit.disabled = false;
-        return;
-      }
-      if (r.data && r.data.totp_setup) {
-        password.value = '';
-        showTOTPStep(username, secretPassword, r.data);
-        return;
-      }
-      if (r.data && r.data.totp_required) {
-        password.value = '';
-        showTOTPStep(username, secretPassword, null);
-        return;
-      }
-      me = r.data;
-      showApp();
-    });
-
-    view.replaceChildren(form);
-    if (initialUsername) password.focus();
-    else name.focus();
-  }
-
-  function showTOTPStep(username, password, setup) {
-    let heldPassword = password;
-    const code = h('input', {
-      class: 'input mono', type: 'text', name: 'code', inputmode: 'numeric',
-      autocomplete: 'one-time-code', maxlength: '12', placeholder: '123456', required: '',
-    });
-    const error = h('div', { class: 'form-error', role: 'alert' });
-    const back = button('Back', 'btn', () => {
-      heldPassword = '';
-      showCredentialsStep(username, '');
-    });
-    const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, setup ? 'Verify and log in' : 'Log in');
-
-    const children = [
-      h('h1', {}, 'orchestra-node'),
-      h('p', { class: 'desc' }, setup
-        ? 'Add this key to your authenticator app, then enter the 6-digit code to finish logging in.'
-        : 'Enter the 6-digit one-time code from your authenticator app.'),
-    ];
-    if (setup) {
-      children.push(
-        h('div', { class: 'login-label' }, 'Secret key (Base32)'),
-        commandBlock(setup.secret),
-        h('div', { class: 'login-label' }, 'Authenticator URI (otpauth://)'),
-        commandBlock(setup.otpauth_uri));
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    submit.disabled = true;
+    error.textContent = '';
+    const username = name.value;
+    const pass = password.value;
+    const r = await api('POST', '/api/login', { username, password: pass });
+    if (!r.ok) {
+      error.textContent = r.data.error;
+      password.value = '';
+      submit.disabled = false;
+      return;
     }
-    children.push(
-      field('One-time code', code, '6 digits from your authenticator app.'),
-      error,
-      h('div', { class: 'login-actions' }, back, submit));
+    if (r.data.totp_setup) {
+      showTOTPSetup(username, pass, r.data.secret, r.data.otpauth_uri);
+      return;
+    }
+    if (r.data.totp_required) {
+      showTOTPCode(username, pass);
+      return;
+    }
+    me = r.data;
+    showApp();
+  });
 
-    const form = h('form', { class: setup ? 'login login-wide' : 'login' }, ...children);
-    form.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      submit.disabled = true;
-      back.disabled = true;
-      error.textContent = '';
-      const r = await api('POST', '/api/login', {
-        username,
-        password: heldPassword,
-        code: code.value.trim(),
-      });
-      if (!r.ok) {
-        error.textContent = errorText(r);
-        code.value = '';
-        submit.disabled = false;
-        back.disabled = false;
-        code.focus();
-        return;
-      }
-      if (r.data && (r.data.totp_setup || r.data.totp_required)) {
-        error.textContent = 'Enter a 6-digit one-time code.';
-        submit.disabled = false;
-        back.disabled = false;
-        code.focus();
-        return;
-      }
-      heldPassword = '';
-      me = r.data;
-      showApp();
-    });
-
-    view.replaceChildren(form);
-    code.focus();
-  }
-
-  showCredentialsStep('', message);
+  view.replaceChildren(form);
+  name.focus();
 }
 
-function sessionEnded() {
-  if (me) showLogin('Your session ended. Log in again.');
+function showTOTPSetup(username, password, secret, otpauthURI) {
+  const code = codeInput();
+  const error = h('div', { class: 'form-error', role: 'alert' });
+  const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Verify and log in');
+  const back = button('Back', 'btn', () => showLogin());
+  const form = h('form', { class: 'login login-wide' },
+    loginHeading(),
+    h('p', { class: 'sub' }, 'Two-factor authentication is required for every account. Add this key to your authenticator app (Google Authenticator, 1Password, Authy, etc.), then enter the 6-digit code.'),
+    h('div', { class: 'login-label' }, 'Secret key (Base32)'),
+    codeBlock(secret),
+    h('div', { class: 'login-label' }, 'Authenticator URI'),
+    codeBlock(otpauthURI),
+    field('One-time code', code),
+    h('div', { class: 'login-back' }, back),
+    error, submit);
+  submitCode(form, username, password, code, error, submit);
+
+  view.replaceChildren(form);
+  code.focus();
 }
+
+function showTOTPCode(username, password) {
+  const code = codeInput();
+  const error = h('div', { class: 'form-error', role: 'alert' });
+  const submit = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Verify');
+  const back = button('Back', 'btn', () => showLogin());
+  const form = h('form', { class: 'login' },
+    loginHeading(),
+    h('p', { class: 'sub' }, 'Enter the 6-digit code from your authenticator app for ' + username + '.'),
+    field('One-time code', code),
+    h('div', { class: 'login-back' }, back),
+    error, submit);
+  submitCode(form, username, password, code, error, submit);
+
+  view.replaceChildren(form);
+  code.focus();
+}
+// kit:end login
 
 function showApp() {
   document.body.classList.remove('logged-out');
@@ -2822,7 +2958,17 @@ let routeId = 0;       // changes on navigation, so a slow reply for the old pag
 let lastKey = null;    // what is on screen now, so an unchanged reply does not redraw
 let inFlight = -1;     // the routeId that is being fetched, so polls do not pile up
 
+// Called by the kit's showLogin: the page loop drops whatever it was fetching,
+// so nothing of the last person's page is drawn on the login screen.
+function leaveApp() {
+  routeId++;
+  lastKey = null;
+  inFlight = -1;
+}
+
 // static: drawn once per visit, never by the poll (the Deploy form would be wiped).
+// page: one of the kit's pages, an async function that draws itself into the box it
+// is given; also drawn once per visit, so "Load more" and open menus survive the poll.
 const routes = [
   { pattern: /^#\/nodes$/, load: loadNodes, render: renderNodes, nav: '#/nodes', title: 'Nodes' },
   { pattern: /^#\/workloads$/, load: loadWorkloads, render: renderWorkloads, nav: '#/workloads', title: 'Workloads' },
@@ -2833,21 +2979,22 @@ const routes = [
   { pattern: /^#\/config$/, load: loadConfig, render: renderConfig, nav: '#/config', title: 'Config' },
   { pattern: /^#\/storage$/, load: loadStorage, render: renderStorage, nav: '#/storage', title: 'Storage' },
   { pattern: /^#\/cluster$/, load: loadCluster, render: renderCluster, nav: '#/cluster', title: 'Cluster' },
-  { pattern: /^#\/audit$/, load: loadAudit, render: renderAudit, nav: '#/audit', title: 'Audit' },
-  { pattern: /^#\/users$/, load: loadUsers, render: renderUsers, nav: '#/users', title: 'Users' },
-  { pattern: /^#\/profile$/, load: loadProfile, render: renderProfile, nav: '#/profile', title: 'Profile' },
+  { pattern: /^#\/history$/, page: historyPage, nav: '#/history', title: 'History' },
+  { pattern: /^#\/users$/, page: usersPage, nav: '#/users', title: 'Users' },
+  { pattern: /^#\/settings$/, load: loadSettings, render: renderSettings, nav: '#/settings', title: 'Settings', static: true },
+  { pattern: /^#\/profile$/, page: profilePage, nav: '#/profile', title: 'Profile' },
 ];
 
 function currentRoute() {
-  for (const route of routes) {
-    if (route.pattern.test(location.hash)) return route;
+  for (const rt of routes) {
+    if (rt.pattern.test(location.hash)) return rt;
   }
   return { load: loadOverview, render: renderOverview, nav: '#/', title: 'Overview' };
 }
 
 // Redraw now, after something changed. A static page keeps its own state.
 function refreshNow() {
-  if (!me || currentRoute().static) return;
+  if (!me || currentRoute().static || currentRoute().page) return;
   lastKey = null;
   refresh(true);
 }
@@ -2857,21 +3004,39 @@ async function refresh(force) {
   if (document.hidden) return; // nobody is looking, do not run kubectl
   if (openMenu) return;        // do not redraw under an open menu
   if (!force && document.activeElement && view.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;
-  const route = currentRoute();
+  const rt = currentRoute();
   const myRoute = routeId;
   if (inFlight === myRoute) return;
-  if (route.static && lastKey === 'static:' + location.hash) return;
+
+  if (rt.page) {
+    if (lastKey === 'page:' + location.hash) return;
+    inFlight = myRoute;
+    // Drawn into a detached box so a slow answer for a page already left is dropped.
+    const box = h('div');
+    try {
+      await rt.page(box);
+    } catch (err) {
+      box.replaceChildren(h('div', { class: 'notice' }, 'This page could not be drawn: ' + err.message));
+    }
+    if (inFlight === myRoute) inFlight = -1;
+    if (!me || myRoute !== routeId) return;
+    lastKey = 'page:' + location.hash;
+    document.title = rt.title + ' · orchestra-node';
+    view.replaceChildren(...box.childNodes);
+    return;
+  }
+  if (rt.static && lastKey === 'static:' + location.hash) return;
 
   inFlight = myRoute;
   let key;
   let build;
   try {
-    const data = await route.load();
+    const data = await rt.load();
     // The minute is part of the key because "5m" becomes "6m" without the data changing.
-    key = route.static ? 'static:' + location.hash : JSON.stringify(data) + '@' + Math.floor(Date.now() / 60000);
+    key = rt.static ? 'static:' + location.hash : JSON.stringify(data) + '@' + Math.floor(Date.now() / 60000);
     build = () => {
-      document.title = route.title + ' · orchestra-node';
-      return route.render(data);
+      document.title = rt.title + ' · orchestra-node';
+      return rt.render(data);
     };
   } catch (err) {
     if (!me) return; // 401 already switched to the login form
@@ -2909,20 +3074,15 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-// The Commands switch and account logout at the bottom of the sidebar.
+// The Commands switch and the user block at the bottom of the sidebar.
 function renderSidebarFoot() {
   const box = h('input', { type: 'checkbox' });
   box.checked = commandsOn();
   box.addEventListener('change', () => setCommandsOn(box.checked));
   setCommandsOn(box.checked);
-  const logOut = button('Log out', 'btn btn-small me-out', async () => {
-    await api('POST', '/api/logout');
-    showLogin();
-  });
   document.getElementById('sidebar-foot').replaceChildren(
-    h('label', { class: 'toggle', title: 'Show the command behind every page and button' }, box, 'Commands'),
-    h('div', { class: 'me-line' }, me.username, ' ', tag(me.role)),
-    logOut);
+    h('label', { class: 'toggle', title: 'Show the command behind every page and button' }, box, 'Show commands'),
+    userBlock());
 }
 
 setInterval(loadServerLine, 30000);

@@ -1,28 +1,39 @@
 package web
 
 import (
-	"log/slog"
+	"context"
+	"encoding/json"
 	"net/http"
-	"strconv"
-	"time"
+	"strings"
 
 	"k3s-manager/internal/k3s"
 	"k3s-manager/internal/store"
 )
 
 // auditWriter wraps http.ResponseWriter on POST and DELETE requests so one
-// middleware records every mutation and its sanitized commands.
+// wrapper records every mutation and its sanitized commands.
 type auditWriter struct {
 	http.ResponseWriter
 	status   int
 	commands []string
 	detail   string
 	handled  bool
+	body     []byte // the answer of a failed request, to read its sentence back
 }
 
 func (a *auditWriter) WriteHeader(code int) {
 	a.status = code
 	a.ResponseWriter.WriteHeader(code)
+}
+
+// Write keeps the start of an error answer: the kit's writeError knows nothing
+// of the audit, so the sentence of a failed request is read back from the
+// {"error": "..."} it wrote. The bytes always pass through.
+func (a *auditWriter) Write(p []byte) (int, error) {
+	if a.status >= 400 && len(a.body) < maxDetail {
+		a.body = append(a.body, p...)
+	}
+	return a.ResponseWriter.Write(p)
 }
 
 func (a *auditWriter) Flush() {
@@ -33,6 +44,17 @@ func (a *auditWriter) Flush() {
 
 func (a *auditWriter) Unwrap() http.ResponseWriter {
 	return a.ResponseWriter
+}
+
+// errorText is the sentence of {"error": "..."}, "" when the answer is not that.
+func (a *auditWriter) errorText() string {
+	var answer struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(a.body, &answer); err != nil {
+		return ""
+	}
+	return answer.Error
 }
 
 func auditCommands(w http.ResponseWriter, cmds k3s.Commands) {
@@ -53,83 +75,47 @@ func auditHandled(w http.ResponseWriter) {
 	}
 }
 
-func (h *Handler) writeAudit(e store.AuditEntry) {
-	if h.db == nil {
-		return
+// historyDetail is the detail of a line of History: the text, then each command
+// that ran as a line "$ command". Migration 6 writes the same text for old rows.
+func historyDetail(detail string, cmds []string) string {
+	lines := []string{}
+	if detail != "" {
+		lines = append(lines, detail)
 	}
-	if e.Time == "" {
-		e.Time = h.now().UTC().Format(time.RFC3339)
+	for _, cmd := range cmds {
+		lines = append(lines, "$ "+cmd)
 	}
-	if err := store.AddAudit(h.db, e); err != nil {
-		slog.Error("write audit log", "err", err)
-	}
+	return strings.Join(lines, "\n")
 }
 
-// AuditMiddleware logs every POST and DELETE request with user, client IP,
-// outcome, and the sanitized commands collected during the request.
-func (h *Handler) AuditMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// audited gives a k3s handler what the kit's routes expect and writes History
+// for it. These handlers predate the kit: they write their own answers and
+// collect the commands they ran (show-command mode, OD-02), so every POST and
+// DELETE is recorded here, after the fact, with its commands. A handler that
+// writes its own lines (stream) says so with auditHandled.
+func (s *Server) audited(next http.HandlerFunc) handler {
+	return func(w http.ResponseWriter, r *http.Request, me store.User) {
+		r = r.WithContext(context.WithValue(r.Context(), userContextKey{}, me))
 		if r.Method != http.MethodPost && r.Method != http.MethodDelete {
-			next.ServeHTTP(w, r)
+			next(w, r)
 			return
 		}
 		aw := &auditWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(aw, r)
+		next(aw, r)
 		if aw.handled {
 			return
 		}
-		user := ""
-		if u, ok := userFromContext(r); ok {
-			user = u.Username
+		result := store.ResultOK
+		switch {
+		case aw.status == http.StatusUnauthorized || aw.status == http.StatusForbidden || aw.status == http.StatusTooManyRequests:
+			result = store.ResultRefused
+		case aw.status >= 400:
+			result = store.ResultFailed
 		}
-		status := "ok"
-		if aw.status == http.StatusForbidden || aw.status == http.StatusUnauthorized || aw.status == http.StatusTooManyRequests {
-			status = "refused"
-		} else if aw.status >= 400 {
-			status = "error"
+		detail := aw.detail
+		if detail == "" {
+			detail = aw.errorText()
 		}
-		h.writeAudit(store.AuditEntry{
-			User:     user,
-			IP:       clientIP(r),
-			Action:   r.Method + " " + r.URL.Path,
-			Status:   status,
-			Detail:   aw.detail,
-			Commands: aw.commands,
-		})
-	})
-}
-
-func (h *Handler) Audit(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	limit := 100
-	if text := q.Get("limit"); text != "" {
-		n, err := strconv.Atoi(text)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "limit must be a number")
-			return
-		}
-		limit = n
+		s.record(r, me, r.Method+" "+r.URL.Path, "", result, historyDetail(detail, aw.commands))
 	}
-	offset := 0
-	if text := q.Get("offset"); text != "" {
-		n, err := strconv.Atoi(text)
-		if err != nil || n < 0 {
-			writeError(w, http.StatusBadRequest, "offset must be a non-negative number")
-			return
-		}
-		offset = n
-	}
-	entries, total, err := store.ListAudit(h.db, limit, offset, q.Get("q"))
-	if err != nil {
-		slog.Error("read audit log", "err", err)
-		writeError(w, http.StatusInternalServerError, "Could not read the audit log.")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items":    entries,
-		"total":    total,
-		"limit":    limit,
-		"offset":   offset,
-		"commands": []string{},
-	})
 }

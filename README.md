@@ -22,7 +22,7 @@ The systemd service and binary are named `cplane-manager` (without `k3s` in the 
 | **Network & Namespaces** | Read-only Services and Ingresses tables; Namespace list, create, and delete (system namespaces protected). |
 | **Deploy** | Form + live YAML editor generating Deployments with optional `local-path` PVC, Services (`NodePort` with Caddy snippet, `hostPort`, `LoadBalancer`, `ClusterIP`), Ingress + Traefik retry/transport CRDs, `envFrom` (ConfigMap/Secret), resource requests/limits, affinity, probes, and tolerations. Supports server-side dry-run validation (`--dry-run=server`) and custom YAML apply. |
 | **Cluster** | Start/stop/restart k3s service, streaming install/upgrade/uninstall (including **Install for a public server** with `wireguard-native`, `node-external-ip`, `tls-san`, and Traefik disabled for Caddy), Traefik & fast-node-monitor toggles, `config.yaml` viewer, join token, and kubeconfig download. |
-| **Audit, Users & Profile** | Filterable SQLite `audit_log` (every mutation, task start/end, login, and sanitized commands), admin **Users** management (including OTP reset), and self-service **Profile** (password change, TOTP authenticator reset, and active session revocation). |
+| **History, Users & Profile** | **History** of every change, task start/end, login and refusal, with the sanitized commands that ran; admin **Users** management (including OTP reset); and self-service **Profile** (password change, TOTP authenticator reset, signing out the other sessions). These pages and their back end are the shared kit's (OD-40). |
 
 ### Show-command mode
 
@@ -31,13 +31,13 @@ Toggle **Commands** in the sidebar footer to show or hide the CLI commands behin
 - **Will run**: live command preview inside confirmation and form dialogs before execution.
 - **Ran**: exact normalized `kubectl` commands reported back by the server (and `$ <command>` lines in SSE task logs).
 
-Secrets, join tokens, and SSH passwords are never placed in command lines or audit logs.
+Secrets, join tokens, and SSH passwords are never placed in command lines or History.
 
 ## Roles
 
 | Role | Permissions |
 |---|---|
-| **viewer** | Read-only access to Overview, Nodes, Workloads, Pods (including describe & logs), Network, Config (without Secret values), Storage, Namespaces, and Audit. |
+| **viewer** | Read-only access to Overview, Nodes, Workloads, Pods (including describe & logs), Network, Config (without Secret values), Storage, Namespaces, and History. |
 | **operator** | All `viewer` permissions plus daily cluster operations: scale, restart, rollout image/undo, delete pod, `kubectl exec`, apply/Deploy, ConfigMap/Secret/PVC/Namespace create & delete, and node cordon/drain. |
 | **admin** | All `operator` permissions plus host/cluster-root operations (`install`/`upgrade`/`uninstall`, `systemctl` start/stop/restart, Traefik & fast-node-monitor toggles, join token, kubeconfig download, worker join script, SSH join, delete node) and Users management. |
 
@@ -81,13 +81,19 @@ cplane-manager -service status|restart|stop|uninstall
 
 Deploy on a Linux control-plane VPS behind Caddy using `start.sh` (`sudo sh start.sh`, `sudo sh start.sh admin`, `sudo sh start.sh caddy k3s.example.com`). See [docs/deploy.md](docs/deploy.md) for sizing, firewall ports (including NAT-ed WireGuard workers), and upgrades.
 
+### Upgrading to the kit's accounts layer (OD-40)
+
+- **Everybody logs in once again.** The session cookie is now `orchestra_session` (it was `cplane_session`). Passwords and authenticators are kept.
+- **The audit log becomes History.** The first start of the new version copies every `audit_log` row into the new `history` table (migration 6) and leaves `audit_log` in place, unread. The Audit page is now **History** (`#/history`).
+- **Profile** signs out all other sessions at once; signing out one chosen session is gone.
+
 ## Project Layout & Stack
 
 ```
 cmd/server/         CLI entrypoint, slog logging, graceful shutdown, user subcommands
-internal/store/     SQLite persistence (k3s-manager.db: users, sessions, audit_log, auth.json import)
+internal/store/     SQLite persistence (k3s-manager.db: users, sessions, history, auth.json import)
 internal/k3s/       kubectl/k3s wrappers, cluster lifecycle, TOFU SSH join, config.yaml editor, kubetest/ stub harness
-internal/web/       HTTP router, RBAC permissions, auth, users/profile, audit, rate limiter, POST SSE, security middleware
+internal/web/       HTTP route table, RBAC permissions, auth, users/profile, History, rate limiter, POST SSE, security middleware
 internal/service/   Linux systemd unit installer (cplane-manager.service)
 web/static/         Embedded vanilla JS/CSS SPA (no build step)
 deploy/             Caddyfile template

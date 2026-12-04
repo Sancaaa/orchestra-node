@@ -1,11 +1,11 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package web
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,242 +17,168 @@ import (
 	"k3s-manager/internal/store"
 )
 
-const sessionCookie = "cplane_session"
-
-type userContextKey struct{}
-
-// dummyHash is a valid bcrypt hash of a password nobody has, made on first use,
-// so "no such user" and "wrong password" take the same time to answer.
+// dummyHash is a valid bcrypt hash of a password nobody has, made on first use.
 var dummyHash = sync.OnceValue(func() string {
+	// Cannot fail: the input is short and the cost is the default.
 	hash, _ := bcrypt.GenerateFromPassword([]byte("not a real password"), bcrypt.DefaultCost)
 	return string(hash)
 })
 
 func setSessionCookie(w http.ResponseWriter, token string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookie,
-		Value:    token,
-		Path:     "/",
-		MaxAge:   maxAge,
+		Name:  sessionCookie,
+		Value: token,
+		Path:  "/",
+		// A MaxAge below 0 deletes the cookie in the browser (logout).
+		MaxAge: maxAge,
+		// JavaScript cannot read an HttpOnly cookie, so a script injected into the
+		// page still cannot steal the session.
 		HttpOnly: true,
-		Secure:   true,
+		// Always Secure: the tool is only ever reached over HTTPS, through Caddy
+		// (the server itself speaks plain HTTP to Caddy, so it cannot look at the
+		// connection to decide). Chrome and Firefox also keep a Secure cookie
+		// for http://127.0.0.1 and localhost, which is how it is tried out locally.
+		Secure: true,
+		// Strict: the browser does not send the cookie on any request that
+		// another site starts, not even by following a link. A second layer behind
+		// the Origin check of Secure().
 		SameSite: http.SameSiteStrictMode,
 	})
 }
 
+// sessionUser finds the person behind the request's cookie: store.ErrNotFound
+// when there is none.
+func (s *Server) sessionUser(r *http.Request) (store.User, error) {
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return store.User{}, store.ErrNotFound
+	}
+	return store.SessionUser(s.db, cookie.Value, s.now())
+}
+
+// sessionToken is the token of the session this request is using.
 func sessionToken(r *http.Request) string {
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		return c.Value
+	if cookie, err := r.Cookie(sessionCookie); err == nil {
+		return cookie.Value
 	}
 	return ""
 }
 
-func userFromContext(r *http.Request) (store.User, bool) {
-	u, ok := r.Context().Value(userContextKey{}).(store.User)
-	return u, ok
-}
-
-func isAPIPath(path string) bool {
-	return path == "/api" || strings.HasPrefix(path, "/api/")
-}
-
-// RequireAuth is the default-deny gate for the API: every /api/* route except
-// POST /api/login answers 401 without a valid session cookie. Static files
-// outside /api/ pass through so the browser can render the login form.
-func (h *Handler) RequireAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !isAPIPath(r.URL.Path) || (r.Method == http.MethodPost && r.URL.Path == "/api/login") {
-			next.ServeHTTP(w, r)
-			return
-		}
-		u, err := store.SessionUser(h.db, sessionToken(r), h.now())
-		if errors.Is(err, store.ErrNotFound) {
-			setSecurityHeaders(w, true)
-			writeError(w, http.StatusUnauthorized, "Log in first.")
-			return
-		}
-		if err != nil {
-			setSecurityHeaders(w, true)
-			slog.Error("check session", "err", err)
-			writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userContextKey{}, u)))
-	})
-}
-
-// requireAction wraps a handler with a role check via can().
-func (h *Handler) requireAction(action Action, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		me, ok := userFromContext(r)
-		if !ok {
-			writeError(w, http.StatusUnauthorized, "Log in first.")
-			return
-		}
-		if !can(me, action) {
-			writeError(w, http.StatusForbidden, "Your role is not allowed to do that.")
-			return
-		}
-		next(w, r)
-	}
-}
-
 var errBusy = errors.New("the server is busy")
 
-func (h *Handler) checkPassword(r *http.Request, hash, password string) (bool, error) {
+// checkPassword compares a password with a bcrypt hash, a few at a time (see
+// Server.checks). The error is only about waiting, never about the password.
+func (s *Server) checkPassword(r *http.Request, hash, password string) (bool, error) {
 	select {
-	case h.checks <- struct{}{}:
+	case s.checks <- struct{}{}:
 	case <-r.Context().Done():
 		return false, r.Context().Err()
 	case <-time.After(10 * time.Second):
 		return false, errBusy
 	}
-	defer func() { <-h.checks }()
+	defer func() { <-s.checks }()
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil, nil
 }
 
-func writeRateLimited(w http.ResponseWriter, wait time.Duration) {
-	seconds := int((wait + time.Second - 1) / time.Second)
-	w.Header().Set("Retry-After", strconv.Itoa(seconds))
-	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("Too many failed attempts. Try again in %d seconds.", seconds))
-}
-
-func (h *Handler) refuseWhileLimited(w http.ResponseWriter, key string) bool {
-	wait := h.loginLimit.begin(key)
+// refuseWhileLimited answers 429 when a key has to wait, and says so. It also
+// counts the attempt (see loginLimiter.begin).
+func refuseWhileLimited(w http.ResponseWriter, l *loginLimiter, key string) bool {
+	wait := l.begin(key)
 	if wait <= 0 {
 		return false
 	}
-	writeRateLimited(w, wait)
+	seconds := int((wait + time.Second - 1) / time.Second) // round up
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("Too many failed attempts. Try again in %d seconds.", seconds))
 	return true
 }
 
-func remoteIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
-// fromLocalProxy reports whether the TCP peer is loopback (Caddy on the same
-// machine). Proxy headers are believed only when this is true.
-func fromLocalProxy(r *http.Request) bool {
-	ip := net.ParseIP(remoteIP(r))
-	return ip != nil && ip.IsLoopback()
-}
-
-// clientIP returns the real client address for the login limiter and audit log.
-func clientIP(r *http.Request) string {
-	if fromLocalProxy(r) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
-				return ip
-			}
-		}
-	}
-	return remoteIP(r)
-}
-
-// isSecureOrLocal reports whether the request arrived over HTTPS (directly or
-// through Caddy on loopback) or directly from 127.0.0.1 / ::1.
-func isSecureOrLocal(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	if !fromLocalProxy(r) {
-		return false
-	}
-	proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto"))
-	if proto != "" {
-		return strings.EqualFold(proto, "https")
-	}
-	return r.Header.Get("X-Forwarded-For") == ""
-}
-
-func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
-	auditHandled(w)
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 		Code     string `json:"code"`
 	}
-	if !readBody(w, r, &req) {
+	if !readJSON(w, r, &req) {
 		return
 	}
 
+	// Before any work: a blocked attempt must be cheap, and it is refused even
+	// when the password happens to be right. Not written to History (a flood of
+	// blocked attempts would fill it): the log of the server has it.
 	ip := clientIP(r)
-	wait, tok := h.loginLimit.beginAttempt(ip)
-	if wait > 0 {
-		writeRateLimited(w, wait)
+	if refuseWhileLimited(w, s.loginLimit, ip) {
 		return
 	}
 
-	user, hash, err := store.FindForLogin(h.db, req.Username)
+	user, hash, err := store.FindForLogin(s.db, req.Username)
 	found := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		h.loginLimit.rollback(ip, tok)
-		slog.Error("find user", "err", err)
-		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+		serverError(w, "look up the user", err)
 		return
 	}
 	if !found {
+		// Compare against a dummy hash anyway. Otherwise "no such user" would answer
+		// in 1 ms and "wrong password" in 50 ms, and the difference would tell an
+		// attacker which user names exist.
 		hash = dummyHash()
 	}
-	right, err := h.checkPassword(r, hash, req.Password)
+	right, err := s.checkPassword(r, hash, req.Password)
 	if err != nil {
-		h.loginLimit.rollback(ip, tok)
 		writeError(w, http.StatusServiceUnavailable, "The server is busy. Try again in a moment.")
 		return
 	}
+
 	if !found || !right || user.Disabled {
+		// One message for every reason, so the answer reveals neither which user
+		// names exist nor which accounts are disabled, nor their OTP state.
+		// The name typed is not written down: people sometimes type their password
+		// into that field.
 		if found && right {
-			h.writeAudit(store.AuditEntry{User: user.Username, IP: ip, Action: "login", Status: "refused", Detail: "account is disabled"})
+			s.recordCapped(r, user, "login", store.ResultRefused, "the account is disabled")
 		} else {
-			h.writeAudit(store.AuditEntry{IP: ip, Action: "login", Status: "refused", Detail: "wrong user name or password"})
+			s.recordCapped(r, store.User{}, "login", store.ResultRefused, "wrong user name or password")
 		}
 		writeError(w, http.StatusUnauthorized, "Wrong user name or password.")
 		return
 	}
 
-	secret, enabled, err := store.EnsureTOTPSecret(h.db, user.ID)
+	// Mandatory TOTP (RFC 6238) for every account. Only reached after password
+	// verification, so wrong credentials never leak enrollment status.
+	secret, enabled, err := store.EnsureTOTPSecret(s.db, user.ID)
 	if err != nil {
-		h.loginLimit.rollback(ip, tok)
-		slog.Error("ensure TOTP secret", "err", err)
-		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+		serverError(w, "load authenticator state", err)
 		return
 	}
 
-	now := h.now()
+	now := s.now()
 	code := strings.TrimSpace(req.Code)
-	auditMsg := ""
 	if enabled {
 		if code == "" {
-			h.loginLimit.rollback(ip, tok)
+			s.loginLimit.undo(ip)
 			writeJSON(w, http.StatusOK, map[string]any{"totp_required": true})
 			return
 		}
 		step, ok := store.VerifyTOTP(secret, code, now)
-		if ok {
-			used, err := store.UseTOTPStep(h.db, user.ID, step)
-			if err != nil {
-				h.loginLimit.rollback(ip, tok)
-				slog.Error("record TOTP step", "err", err)
-				writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
-				return
-			}
-			if !used {
-				ok = false
-			}
-		}
 		if !ok {
-			h.writeAudit(store.AuditEntry{User: user.Username, IP: ip, Action: "login", Status: "refused", Detail: "invalid one-time code"})
-			writeError(w, http.StatusUnauthorized, "Invalid one-time code.")
+			s.recordCapped(r, user, "login", store.ResultRefused, "invalid one-time code")
+			writeError(w, http.StatusUnauthorized, "That one-time code is not valid.")
+			return
+		}
+		used, err := store.UseTOTPStep(s.db, user.ID, step)
+		if err != nil {
+			serverError(w, "record one-time code", err)
+			return
+		}
+		if !used {
+			s.recordCapped(r, user, "login", store.ResultRefused, "one-time code already used")
+			writeError(w, http.StatusUnauthorized, "That one-time code is not valid.")
 			return
 		}
 	} else {
 		if code == "" {
-			h.loginLimit.rollback(ip, tok)
+			s.loginLimit.undo(ip)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"totp_setup":  true,
 				"secret":      secret,
@@ -262,150 +188,65 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		}
 		step, ok := store.VerifyTOTP(secret, code, now)
 		if !ok {
-			h.writeAudit(store.AuditEntry{User: user.Username, IP: ip, Action: "login", Status: "refused", Detail: "invalid one-time code"})
-			writeError(w, http.StatusUnauthorized, "Invalid one-time code.")
+			s.recordCapped(r, user, "login", store.ResultRefused, "invalid one-time code during setup")
+			writeError(w, http.StatusUnauthorized, "That one-time code is not valid.")
 			return
 		}
-		if err := store.EnableTOTP(h.db, user.ID, step); err != nil {
-			h.loginLimit.rollback(ip, tok)
-			slog.Error("enable TOTP", "err", err)
-			writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+		if err := store.EnableTOTP(s.db, user.ID, step); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				s.recordCapped(r, user, "login", store.ResultRefused, "one-time code already used")
+				writeError(w, http.StatusUnauthorized, "That one-time code is not valid.")
+				return
+			}
+			serverError(w, "enable authenticator", err)
 			return
 		}
 		user.TOTPEnabled = true
-		auditMsg = "authenticator set up"
+		s.record(r, user, "totp.enable", "", store.ResultOK, "")
 	}
 
-	token, err := store.CreateSession(h.db, user.ID, ip, r.UserAgent(), now)
+	token, err := store.CreateSession(s.db, user.ID, ip, r.UserAgent(), now)
 	if err != nil {
-		h.loginLimit.rollback(ip, tok)
-		slog.Error("create session", "err", err)
-		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+		serverError(w, "create a session", err)
 		return
 	}
-	h.loginLimit.reset(ip)
+	s.loginLimit.reset(ip)
 	setSessionCookie(w, token, int(store.SessionLifetime.Seconds()))
-	h.writeAudit(store.AuditEntry{User: user.Username, IP: ip, Action: "login", Status: "ok", Detail: auditMsg})
-	writeJSON(w, http.StatusOK, user)
+	s.record(r, user, "login", "", store.ResultOK, "")
+	writeJSON(w, http.StatusOK, s.meAnswer(user))
 }
 
-func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	auditHandled(w)
-	if err := store.DeleteSession(h.db, sessionToken(r)); err != nil {
-		slog.Error("delete session", "err", err)
-		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
+func (s *Server) logout(w http.ResponseWriter, r *http.Request, me store.User) {
+	// The session is deleted on the server, not only the cookie in the browser:
+	// a copied cookie must stop working too.
+	if err := store.DeleteSession(s.db, sessionToken(r)); err != nil {
+		serverError(w, "log out", err)
 		return
 	}
-	if u, ok := userFromContext(r); ok {
-		h.writeAudit(store.AuditEntry{User: u.Username, IP: clientIP(r), Action: "logout", Status: "ok"})
-	}
 	setSessionCookie(w, "", -1)
+	s.record(r, me, "logout", "", store.ResultOK, "")
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
-	u, ok := userFromContext(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "Log in first.")
-		return
+// meAnswer is what /api/me and a finished login answer with: the user, and
+// this server's version and start time for the line under the tool's name
+// (OD-33, as headnode's /api/me). The browser counts the uptime itself.
+func (s *Server) meAnswer(u store.User) any {
+	// A missing link must never fail a login: on a read error the page just
+	// gets no links.
+	links, err := dashboardLinks(s.db)
+	if err != nil {
+		slog.Error("read the dashboard links", "err", err)
+		links = map[string]string{}
 	}
-	writeJSON(w, http.StatusOK, u)
+	return struct {
+		store.User
+		ServerVersion   string            `json:"server_version"`
+		ServerStartedAt time.Time         `json:"server_started_at"`
+		Links           map[string]string `json:"links"`
+	}{u, s.Version, s.started.UTC(), links}
 }
 
-// confirmPassword re-checks the logged-in user's password before sensitive
-// actions (token, kubeconfig, worker script, uninstall, own password change).
-// Answers 403 (not 401) on mismatch so the browser keeps the session open.
-func (h *Handler) confirmPassword(w http.ResponseWriter, r *http.Request, password string) bool {
-	me, ok := userFromContext(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "Log in first.")
-		return false
-	}
-	key := "user:" + strconv.FormatInt(me.ID, 10)
-	if h.refuseWhileLimited(w, key) {
-		return false
-	}
-	hash, err := store.PasswordHash(h.db, me.ID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusUnauthorized, "Log in first.")
-		return false
-	}
-	if err != nil {
-		slog.Error("read password hash", "err", err)
-		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
-		return false
-	}
-	right, err := h.checkPassword(r, hash, password)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "The server is busy. Try again in a moment.")
-		return false
-	}
-	if !right {
-		writeError(w, http.StatusForbidden, "Wrong password.")
-		return false
-	}
-	h.loginLimit.reset(key)
-	return true
-}
-
-// confirmPasswordAndTOTP re-checks the logged-in user's password and a fresh
-// one-time code under the same per-user rate limit. Answers 403 on mismatch so
-// the browser keeps the session open until reset succeeds.
-func (h *Handler) confirmPasswordAndTOTP(w http.ResponseWriter, r *http.Request, password, code string) bool {
-	me, ok := userFromContext(r)
-	if !ok {
-		writeError(w, http.StatusUnauthorized, "Log in first.")
-		return false
-	}
-	key := "user:" + strconv.FormatInt(me.ID, 10)
-	if h.refuseWhileLimited(w, key) {
-		return false
-	}
-	hash, err := store.PasswordHash(h.db, me.ID)
-	if errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusUnauthorized, "Log in first.")
-		return false
-	}
-	if err != nil {
-		slog.Error("read password hash", "err", err)
-		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
-		return false
-	}
-	right, err := h.checkPassword(r, hash, password)
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, "The server is busy. Try again in a moment.")
-		return false
-	}
-	if !right {
-		writeError(w, http.StatusForbidden, "Wrong password.")
-		return false
-	}
-	secret, enabled, err := store.TOTPSecret(h.db, me.ID)
-	if err != nil {
-		slog.Error("read TOTP secret", "err", err)
-		writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
-		return false
-	}
-	if !enabled || secret == "" {
-		writeError(w, http.StatusConflict, "Two-factor authentication is not set up.")
-		return false
-	}
-	step, valid := store.VerifyTOTP(secret, code, h.now())
-	if valid {
-		used, err := store.UseTOTPStep(h.db, me.ID, step)
-		if err != nil {
-			slog.Error("record TOTP step", "err", err)
-			writeError(w, http.StatusInternalServerError, "Something went wrong on the server.")
-			return false
-		}
-		if !used {
-			valid = false
-		}
-	}
-	if !valid {
-		writeError(w, http.StatusForbidden, "Invalid one-time code.")
-		return false
-	}
-	h.loginLimit.reset(key)
-	return true
+func (s *Server) me(w http.ResponseWriter, r *http.Request, me store.User) {
+	writeJSON(w, http.StatusOK, s.meAnswer(me))
 }

@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package store
 
 import (
@@ -8,10 +10,10 @@ import (
 )
 
 func TestTOTPRFC6238Vectors(t *testing.T) {
-	// Official RFC 6238 Appendix B SHA-1 seed: ASCII "12345678901234567890" (20 bytes).
+	// RFC 6238 Appendix B SHA-1 test secret: ASCII "12345678901234567890" (20 bytes).
 	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString([]byte("12345678901234567890"))
 
-	// Expected 6-digit codes are the last 6 digits of the RFC 6238 8-digit SHA-1 test vectors.
+	// Expected 6-digit codes are the last 6 digits of RFC 6238 Appendix B 8-digit SHA-1 vectors.
 	vectors := []struct {
 		unix int64
 		want string
@@ -23,88 +25,94 @@ func TestTOTPRFC6238Vectors(t *testing.T) {
 		{2000000000, "279037"},
 		{20000000000, "353130"},
 	}
-
-	for _, tc := range vectors {
-		at := time.Unix(tc.unix, 0).UTC()
+	for _, v := range vectors {
+		at := time.Unix(v.unix, 0).UTC()
 		got, err := TOTPCode(secret, at)
 		if err != nil {
-			t.Fatalf("TOTPCode(%d): %v", tc.unix, err)
+			t.Fatalf("TOTPCode(%d): %v", v.unix, err)
 		}
-		if got != tc.want {
-			t.Errorf("TOTPCode(%d) = %q, want %q", tc.unix, got, tc.want)
+		if got != v.want {
+			t.Errorf("TOTPCode(%d) = %q, want %q", v.unix, got, v.want)
 		}
 		step, ok := VerifyTOTP(secret, got, at)
-		if !ok || step != tc.unix/30 {
-			t.Errorf("VerifyTOTP(%d): step=%d ok=%v, want step=%d ok=true", tc.unix, step, ok, tc.unix/30)
+		if !ok || step != v.unix/30 {
+			t.Errorf("VerifyTOTP(%d, %q) = (%d, %v), want (%d, true)", v.unix, got, step, ok, v.unix/30)
 		}
 	}
 }
 
-func TestTOTPWindowAndFormatting(t *testing.T) {
-	secret, err := GenerateTOTPSecret()
-	if err != nil {
-		t.Fatalf("GenerateTOTPSecret: %v", err)
-	}
-	if len(secret) != 32 || strings.Contains(secret, "=") {
-		t.Fatalf("unexpected generated secret format: %q (len=%d)", secret, len(secret))
+func TestVerifyTOTPWindowAndFormatting(t *testing.T) {
+	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString([]byte("12345678901234567890"))
+	now := time.Unix(1234567890, 0).UTC() // step 41152263
+
+	for _, tc := range []struct {
+		name   string
+		offset time.Duration
+		wantOK bool
+	}{
+		{"minus 2 steps", -60 * time.Second, false},
+		{"minus 1 step", -30 * time.Second, true},
+		{"current step", 0, true},
+		{"plus 1 step", 30 * time.Second, true},
+		{"plus 2 steps", 60 * time.Second, false},
+	} {
+		code, err := TOTPCode(secret, now.Add(tc.offset))
+		if err != nil {
+			t.Fatal(err)
+		}
+		step, ok := VerifyTOTP(secret, code, now)
+		if ok != tc.wantOK {
+			t.Errorf("%s: ok = %v, want %v", tc.name, ok, tc.wantOK)
+		}
+		if ok && step != now.Add(tc.offset).Unix()/30 {
+			t.Errorf("%s: step = %d, want %d", tc.name, step, now.Add(tc.offset).Unix()/30)
+		}
 	}
 
-	now := time.Date(2026, 11, 24, 12, 0, 15, 0, time.UTC)
-	curStep := now.Unix() / 30
-
-	prevCode, _ := TOTPCode(secret, now.Add(-30*time.Second))
-	curCode, _ := TOTPCode(secret, now)
-	nextCode, _ := TOTPCode(secret, now.Add(30*time.Second))
-	tooOld, _ := TOTPCode(secret, now.Add(-60*time.Second))
-	tooNew, _ := TOTPCode(secret, now.Add(60*time.Second))
-
-	// Previous, current, and next steps are accepted.
-	if step, ok := VerifyTOTP(secret, prevCode, now); !ok || step != curStep-1 {
-		t.Errorf("prev step: step=%d ok=%v, want %d/true", step, ok, curStep-1)
-	}
-	if step, ok := VerifyTOTP(secret, curCode, now); !ok || step != curStep {
-		t.Errorf("cur step: step=%d ok=%v, want %d/true", step, ok, curStep)
-	}
-	if step, ok := VerifyTOTP(secret, nextCode, now); !ok || step != curStep+1 {
-		t.Errorf("next step: step=%d ok=%v, want %d/true", step, ok, curStep+1)
-	}
-
-	// Spaces and dashes are stripped before verifying.
-	formatted := curCode[:3] + " " + curCode[3:]
-	if step, ok := VerifyTOTP(secret, formatted, now); !ok || step != curStep {
-		t.Errorf("spaced code %q: step=%d ok=%v", formatted, step, ok)
-	}
-	dashed := curCode[:3] + "-" + curCode[3:]
-	if step, ok := VerifyTOTP(secret, dashed, now); !ok || step != curStep {
-		t.Errorf("dashed code %q: step=%d ok=%v", dashed, step, ok)
-	}
-
-	// Steps outside ±1 are rejected.
-	if _, ok := VerifyTOTP(secret, tooOld, now); ok && tooOld != prevCode && tooOld != curCode && tooOld != nextCode {
-		t.Errorf("code 2 steps behind should be rejected")
-	}
-	if _, ok := VerifyTOTP(secret, tooNew, now); ok && tooNew != prevCode && tooNew != curCode && tooNew != nextCode {
-		t.Errorf("code 2 steps ahead should be rejected")
+	// Spaces and dashes are stripped.
+	code, _ := TOTPCode(secret, now)
+	for _, formatted := range []string{code[:3] + " " + code[3:], code[:3] + "-" + code[3:], "  " + code + "  "} {
+		if _, ok := VerifyTOTP(secret, formatted, now); !ok {
+			t.Errorf("VerifyTOTP(%q) = false, want true", formatted)
+		}
 	}
 
 	// Invalid codes and secrets are rejected.
-	for _, bad := range []string{"", "12345", "1234567", "abcdef", "12345a", "12.345"} {
+	for _, bad := range []string{"", "12345", "1234567", "12345a", "000000", "abcdef"} {
 		if _, ok := VerifyTOTP(secret, bad, now); ok {
-			t.Errorf("bad code %q should be rejected", bad)
+			t.Errorf("VerifyTOTP(%q) = true, want false", bad)
 		}
 	}
-	if _, ok := VerifyTOTP("", curCode, now); ok {
-		t.Error("empty secret should be rejected")
+	if _, ok := VerifyTOTP("", code, now); ok {
+		t.Error("empty secret accepted")
 	}
-	if _, ok := VerifyTOTP("!!!not-base32!!!", curCode, now); ok {
-		t.Error("invalid base32 secret should be rejected")
+	if _, ok := VerifyTOTP("!!!invalid!!!", code, now); ok {
+		t.Error("invalid base32 secret accepted")
 	}
 }
 
-func TestTOTPURI(t *testing.T) {
-	got := TOTPURI("orchestra-node", "alice", "JBSWY3DPEHPK3PXP")
-	want := "otpauth://totp/orchestra-node:alice?secret=JBSWY3DPEHPK3PXP&issuer=orchestra-node"
-	if got != want {
-		t.Fatalf("TOTPURI = %q, want %q", got, want)
+func TestGenerateTOTPSecretAndURI(t *testing.T) {
+	s1, err := GenerateTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := GenerateTOTPSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s1) != 32 || strings.Contains(s1, "=") || s1 != strings.ToUpper(s1) {
+		t.Errorf("unexpected secret format: %q", s1)
+	}
+	if s1 == s2 {
+		t.Error("two generated secrets matched")
+	}
+	if _, err := TOTPCode(s1, time.Now()); err != nil {
+		t.Errorf("TOTPCode on generated secret failed: %v", err)
+	}
+
+	uri := TOTPURI(TOTPIssuer, "ada", s1)
+	want := "otpauth://totp/" + TOTPIssuer + ":ada?secret=" + s1 + "&issuer=" + TOTPIssuer
+	if uri != want {
+		t.Errorf("TOTPURI = %q, want %q", uri, want)
 	}
 }

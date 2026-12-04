@@ -108,16 +108,22 @@ func serve(addr, listenHost, dataDir string) error {
 	}
 
 	mgr := k3s.NewManager(dataDir)
-	handler := web.NewHandler(mgr, db)
+	app := web.NewServer(mgr, db)
+	app.Version = Version
 
 	static, err := webassets.Static()
 	if err != nil {
 		return fmt.Errorf("load web files: %w", err)
 	}
 
+	mux := http.NewServeMux()
+	// No method on "/": "GET /" would conflict with the "/api/" catch-all.
+	mux.Handle("/", static)
+	app.Routes(mux)
+
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           handler.Routes(static),
+		Handler:           web.Secure(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		// An install streams for minutes, so the write side gets a long limit.
 		WriteTimeout: 30 * time.Minute,

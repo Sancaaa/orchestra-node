@@ -1,5 +1,5 @@
 // Package store owns the data directory and SQLite database (k3s-manager.db)
-// holding users, sessions, and the audit log (OD-21).
+// holding users, sessions, and History (OD-21, OD-40).
 package store
 
 import (
@@ -56,6 +56,45 @@ var migrations = []string{
 	`ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT '';
 	 ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0;
 	 ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0;`,
+
+	// 5 (OD-34): small values the tool keeps about itself, as name → text.
+	// The first are the addresses of the other dashboards, set by an admin.
+	`CREATE TABLE settings (
+		key   TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	)`,
+
+	// 6 (OD-40, kit stage K4): History, the kit's table (the same as infra-node's
+	// and factory-node's), with every audit_log row copied in, oldest first, so
+	// no line is lost. The time becomes unix seconds; the user name finds its
+	// account (0 when there is none, as for a failed login); "error" becomes
+	// "failed"; each command that ran becomes a line "$ command" under the detail,
+	// the same text audited() writes for new lines. audit_log is left in place,
+	// read by nothing, until a later migration drops it.
+	`CREATE TABLE history (
+		id       INTEGER PRIMARY KEY AUTOINCREMENT,
+		at       INTEGER NOT NULL,
+		user_id  INTEGER NOT NULL DEFAULT 0,
+		username TEXT NOT NULL DEFAULT '',
+		action   TEXT NOT NULL,
+		target   TEXT NOT NULL DEFAULT '',
+		result   TEXT NOT NULL,
+		detail   TEXT NOT NULL DEFAULT '',
+		ip       TEXT NOT NULL DEFAULT ''
+	);
+	INSERT INTO history (at, user_id, username, action, target, result, detail, ip)
+	SELECT
+		COALESCE(CAST(strftime('%s', a.time) AS INTEGER), 0),
+		COALESCE((SELECT u.id FROM users u WHERE u.username = a.user), 0),
+		a.user,
+		a.action,
+		'',
+		CASE a.status WHEN 'error' THEN 'failed' ELSE a.status END,
+		ltrim(a.detail || CASE WHEN json_valid(a.commands)
+			THEN COALESCE((SELECT group_concat(char(10) || '$ ' || j.value, '') FROM json_each(a.commands) j), '')
+			ELSE '' END, char(10)),
+		a.ip
+	FROM audit_log a ORDER BY a.id;`,
 }
 
 // PrepareDir ensures the data directory exists with mode 0700. An existing

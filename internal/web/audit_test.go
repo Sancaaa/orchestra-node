@@ -1,7 +1,8 @@
 package web
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,133 +10,142 @@ import (
 	"strings"
 	"testing"
 
+	"k3s-manager/internal/k3s/kubetest"
 	"k3s-manager/internal/store"
 )
 
-func TestAuditRecordsLoginActionsTasksAndHidesSecrets(t *testing.T) {
-	env := newTestEnv(t)
-	if _, err := store.CreateUser(env.db, "alice", testPass, store.RoleAdmin); err != nil {
-		t.Fatal(err)
+// A k3s POST or DELETE writes one line of History (audited): the action is
+// "METHOD /path", the detail is the sentence of a failure and then one line
+// "$ command" for each command that ran. The stub kubectl makes the results
+// the same on every machine.
+func TestHistoryRecordsK3sActionsAndHidesSecrets(t *testing.T) {
+	kubetest.Install(t, []kubetest.Rule{
+		{Match: []string{"cordon", "n1"}, Stdout: "node/n1 cordoned\n"},
+		{Match: []string{"delete", "pod", "missing"}, Stderr: "pods \"missing\" not found\n", ExitCode: 1},
+		{Match: []string{"create", "-f"}, Stdout: "secret/db-creds created\n"},
+	})
+	a := newTestApp(t)
+	_, admin := a.user("alice", store.RoleAdmin)
+
+	// An action that works: result ok, and the command that ran.
+	want(t, a.do(http.MethodPost, "/api/nodes/n1/cordon", admin, nil), http.StatusOK)
+	e, ok := a.find("POST /api/nodes/n1/cordon")
+	if !ok || e.Result != store.ResultOK || e.Username != "alice" || e.Detail != "$ kubectl cordon n1" {
+		t.Errorf("cordon line: %+v (found %v)", e, ok)
 	}
 
-	// Failed login: recorded as refused, never leaks the typed username/password.
-	env.login("accidental-secret-typed-in-user", "wrong-secret-pass")
-
-	// Successful login.
-	rec, cookie := env.login("alice", testPass)
-	if rec.Code != http.StatusOK || cookie == nil {
-		t.Fatalf("login failed: %d", rec.Code)
+	// An action kubectl refuses: result failed, the sentence first, then the command.
+	want(t, a.do(http.MethodDelete, "/api/pods/default/missing", admin, nil), http.StatusBadRequest)
+	e, ok = a.find("DELETE /api/pods/default/missing")
+	if !ok || e.Result != store.ResultFailed {
+		t.Fatalf("delete pod line: %+v (found %v)", e, ok)
+	}
+	if !strings.HasPrefix(e.Detail, `pods "missing" not found`+"\n$ kubectl delete pod missing") {
+		t.Errorf("delete pod detail = %q, want the error sentence, then the command", e.Detail)
 	}
 
-	// Creating a Secret: secret value must never appear in audit_log.
+	// A Secret: the line shows the command with <value> in place of the value,
+	// and the value is nowhere in History.
 	const secretVal = "TOP_SECRET_VALUE_987654"
-	env.do(http.MethodPost, "/api/secrets", cookie, map[string]any{
+	want(t, a.do(http.MethodPost, "/api/secrets", admin, map[string]any{
 		"namespace": "default",
 		"name":      "db-creds",
 		"data":      map[string]string{"DB_PASS": secretVal},
-	}, true)
-
-	// DELETE pod action.
-	env.do(http.MethodDelete, "/api/pods/default/web-1", cookie, nil, true)
-
-	// Drain task writes start + end.
-	env.do(http.MethodPost, "/api/nodes/worker-1/drain", cookie, nil, true)
-
-	// Re-auth password failure on token recorded as refused without password.
-	env.do(http.MethodPost, "/api/cluster/token", cookie, map[string]string{
-		"password": "WRONG_REAUTH_PASSWORD",
-	}, true)
-
-	// Verify GET /api/audit returns entries newest-first and contains no secrets.
-	apiRec := env.do(http.MethodGet, "/api/audit", cookie, nil, true)
-	if apiRec.Code != http.StatusOK {
-		t.Fatalf("GET /api/audit: got %d", apiRec.Code)
-	}
-	rawBody := apiRec.Body.String()
-	for _, forbidden := range []string{secretVal, "accidental-secret-typed-in-user", "wrong-secret-pass", "WRONG_REAUTH_PASSWORD", testPass} {
-		if strings.Contains(rawBody, forbidden) {
-			t.Errorf("audit response leaked %q:\n%s", forbidden, rawBody)
-		}
+	}), http.StatusOK)
+	e, ok = a.find("POST /api/secrets")
+	if !ok || e.Result != store.ResultOK || !strings.Contains(e.Detail, "$ kubectl create secret generic db-creds") {
+		t.Errorf("secret line: %+v (found %v)", e, ok)
 	}
 
-	var resp struct {
-		Items []store.AuditEntry `json:"items"`
-		Total int                `json:"total"`
-	}
-	if err := json.Unmarshal(apiRec.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp.Total != len(resp.Items) || resp.Total < 5 {
-		t.Fatalf("unexpected total=%d items=%d", resp.Total, len(resp.Items))
+	// A refused re-authentication is a refused line, with the sentence and
+	// without the password that was typed.
+	const wrongPassword = "WRONG_REAUTH_PASSWORD"
+	want(t, a.do(http.MethodPost, "/api/cluster/token", admin, map[string]string{"password": wrongPassword}), http.StatusForbidden)
+	e, ok = a.find("POST /api/cluster/token")
+	if !ok || e.Result != store.ResultRefused || e.Detail != "Wrong password." {
+		t.Errorf("token line: %+v (found %v)", e, ok)
 	}
 
-	hasAction := func(action, status, user string) bool {
-		for _, e := range resp.Items {
-			if e.Action == action && e.Status == status && e.User == user {
-				return true
+	// Reading is not written down, and every line above is the only one so far.
+	want(t, a.do(http.MethodGet, "/api/me", admin, nil), http.StatusOK)
+	if got := len(a.events()); got != 4 {
+		t.Errorf("%d lines in History, want 4 (one for each POST and DELETE): %+v", got, a.events())
+	}
+
+	for _, e := range a.events() {
+		blob := e.Action + e.Target + e.Username + e.Detail
+		for _, secret := range []string{secretVal, wrongPassword, testPassword} {
+			if strings.Contains(blob, secret) {
+				t.Errorf("History leaked %q: %+v", secret, e)
 			}
 		}
-		return false
 	}
-	if !hasAction("login", "refused", "") {
-		t.Errorf("missing refused login entry in %+v", resp.Items)
-	}
-	if !hasAction("login", "ok", "alice") {
-		t.Errorf("missing ok login entry in %+v", resp.Items)
-	}
-	if !hasAction("POST /api/nodes/worker-1/drain (start)", "ok", "alice") {
-		t.Errorf("missing drain start entry in %+v", resp.Items)
-	}
-	if !hasAction("POST /api/cluster/token", "refused", "alice") {
-		t.Errorf("missing refused token entry in %+v", resp.Items)
-	}
-
-	// Filter query + pagination work.
-	qRec := env.do(http.MethodGet, "/api/audit?q=worker-1&limit=1&offset=0", cookie, nil, true)
-	var qResp struct {
-		Items []store.AuditEntry `json:"items"`
-		Total int                `json:"total"`
-	}
-	if err := json.Unmarshal(qRec.Body.Bytes(), &qResp); err != nil {
-		t.Fatal(err)
-	}
-	if qResp.Total != 2 || len(qResp.Items) != 1 {
-		t.Fatalf("filter+page q=worker-1: total=%d len=%d, want 2 and 1", qResp.Total, len(qResp.Items))
+	// And History as the page reads it.
+	rec := a.do(http.MethodGet, "/api/history", admin, nil)
+	want(t, rec, http.StatusOK)
+	for _, secret := range []string{secretVal, wrongPassword, testPassword} {
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Errorf("GET /api/history leaked %q:\n%s", secret, rec.Body.String())
+		}
 	}
 }
 
-func TestStreamTaskCapturesDollarCommandsInAudit(t *testing.T) {
-	env := newTestEnv(t)
-	if _, err := store.CreateUser(env.db, "alice", testPass, store.RoleAdmin); err != nil {
-		t.Fatal(err)
+// A long task writes its own two lines, "(start)" and "(end)", and the commands
+// it printed as "$ command" are under the end line. The handler says so with
+// auditHandled, so audited() does not write a third line.
+func TestStreamTaskWritesStartAndEndLinesToHistory(t *testing.T) {
+	a := newTestApp(t)
+	alice, _ := a.user("alice", store.RoleAdmin)
+
+	newRequest := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, "/api/nodes/worker-1/drain", nil)
+		return req.WithContext(context.WithValue(req.Context(), userContextKey{}, alice))
 	}
 
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8085/api/nodes/worker-1/drain", nil)
-	req.RemoteAddr = "198.51.100.10:1234"
+	// A task that works.
 	rec := httptest.NewRecorder()
 	aw := &auditWriter{ResponseWriter: rec, status: http.StatusOK}
-
-	env.h.stream(aw, req, "draining worker-1", func(out io.Writer) error {
+	a.s.stream(aw, newRequest(), "draining worker-1", func(out io.Writer) error {
 		fmt.Fprintln(out, "$ kubectl drain worker-1 --ignore-daemonsets")
 		fmt.Fprintln(out, "node/worker-1 drained")
 		return nil
 	})
+	if !aw.handled {
+		t.Error("stream did not say that it wrote its own lines")
+	}
+	if !strings.Contains(rec.Body.String(), "event: done") {
+		t.Errorf("the stream has no done event:\n%s", rec.Body.String())
+	}
 
-	entries, total, err := store.ListAudit(env.db, 10, 0, "")
-	if err != nil {
-		t.Fatal(err)
+	events := a.events() // newest first
+	if len(events) != 2 {
+		t.Fatalf("%d lines in History, want 2: %+v", len(events), events)
 	}
-	if total != 2 || len(entries) != 2 {
-		t.Fatalf("got total=%d len=%d, want 2: %+v", total, len(entries), entries)
+	end, start := events[0], events[1]
+	if start.Action != "POST /api/nodes/worker-1/drain (start)" || start.Result != store.ResultOK || start.Username != "alice" || start.Detail != "draining worker-1" {
+		t.Errorf("start line: %+v", start)
 	}
-	end, start := entries[0], entries[1]
-	if start.Action != "POST /api/nodes/worker-1/drain (start)" || start.Status != "ok" {
-		t.Fatalf("unexpected start entry: %+v", start)
+	if end.Action != "POST /api/nodes/worker-1/drain (end)" || end.Result != store.ResultOK || end.Username != "alice" {
+		t.Errorf("end line: %+v", end)
 	}
-	if end.Action != "POST /api/nodes/worker-1/drain (end)" || end.Status != "ok" {
-		t.Fatalf("unexpected end entry: %+v", end)
+	if want := "draining worker-1\n$ kubectl drain worker-1 --ignore-daemonsets"; end.Detail != want {
+		t.Errorf("end detail = %q, want %q", end.Detail, want)
 	}
-	if len(end.Commands) != 1 || end.Commands[0] != "kubectl drain worker-1 --ignore-daemonsets" {
-		t.Fatalf("end commands = %v, want [kubectl drain worker-1 --ignore-daemonsets]", end.Commands)
+
+	// A task that fails: the end line is failed, with the reason.
+	rec = httptest.NewRecorder()
+	a.s.stream(&auditWriter{ResponseWriter: rec, status: http.StatusOK}, newRequest(), "draining worker-1", func(out io.Writer) error {
+		fmt.Fprintln(out, "$ kubectl drain worker-1")
+		return errors.New("exit status 1")
+	})
+	events = a.events()
+	if len(events) != 4 {
+		t.Fatalf("%d lines in History, want 4: %+v", len(events), events)
+	}
+	if end := events[0]; end.Result != store.ResultFailed || end.Detail != "draining worker-1: exit status 1\n$ kubectl drain worker-1" {
+		t.Errorf("failed end line: %+v", end)
+	}
+	if !strings.Contains(rec.Body.String(), "event: error") {
+		t.Errorf("the stream has no error event:\n%s", rec.Body.String())
 	}
 }

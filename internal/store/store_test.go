@@ -3,142 +3,33 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
 
-const testPass = "correct horse battery"
+// users_test.go and totp_test.go (the kit's) test the users, sessions, TOTP and
+// History code. This file keeps what is orchestra-node's own: the import of the
+// old auth.json and the migration of audit_log into History. openTestDB is the
+// helper the kit's users_test.go calls.
 
-func openTestDB(t *testing.T) (*sql.DB, string) {
+func openTestDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	dir := t.TempDir()
-	db, err := OpenDB(filepath.Join(dir, DBFile))
+	db, err := OpenDB(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db, dir
-}
-
-func TestUsersAndLastAdminGuard(t *testing.T) {
-	db, _ := openTestDB(t)
-
-	admin, err := CreateUser(db, "Alice", testPass, RoleAdmin)
-	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
-	}
-	if admin.Username != "alice" || admin.Role != RoleAdmin || admin.Disabled {
-		t.Fatalf("unexpected user: %+v", admin)
-	}
-
-	// Duplicate, invalid role, short/long password rejected.
-	if _, err := CreateUser(db, "alice", testPass, RoleViewer); !errors.Is(err, ErrUsernameTaken) {
-		t.Fatalf("duplicate: got %v, want ErrUsernameTaken", err)
-	}
-	if _, err := CreateUser(db, "bob", testPass, "superuser"); !errors.Is(err, ErrInvalidRole) {
-		t.Fatalf("bad role: got %v, want ErrInvalidRole", err)
-	}
-	if _, err := CreateUser(db, "bob", "short", RoleViewer); !errors.Is(err, ErrInvalidPassword) {
-		t.Fatalf("short pass: got %v, want ErrInvalidPassword", err)
-	}
-	if _, err := CreateUser(db, "bob", strings.Repeat("a", MaxPasswordLen+1), RoleViewer); !errors.Is(err, ErrInvalidPassword) {
-		t.Fatalf("long pass: got %v, want ErrInvalidPassword", err)
-	}
-
-	// Last enabled admin cannot be demoted or disabled.
-	if err := SetRole(db, admin.ID, RoleOperator); !errors.Is(err, ErrLastAdmin) {
-		t.Fatalf("demote last admin: got %v, want ErrLastAdmin", err)
-	}
-	if err := SetDisabled(db, admin.ID, true); !errors.Is(err, ErrLastAdmin) {
-		t.Fatalf("disable last admin: got %v, want ErrLastAdmin", err)
-	}
-
-	// Adding a second admin allows demoting/disabling the first.
-	admin2, err := CreateUser(db, "bob", testPass, RoleAdmin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := SetRole(db, admin.ID, RoleOperator); err != nil {
-		t.Fatalf("demote with second admin: %v", err)
-	}
-	if err := SetDisabled(db, admin.ID, true); err != nil {
-		t.Fatalf("disable operator: %v", err)
-	}
-	if err := SetDisabled(db, admin2.ID, true); !errors.Is(err, ErrLastAdmin) {
-		t.Fatalf("disable remaining admin: got %v, want ErrLastAdmin", err)
-	}
-}
-
-func TestSessionsAndRevocation(t *testing.T) {
-	db, _ := openTestDB(t)
-	u, err := CreateUser(db, "alice", testPass, RoleAdmin)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
-	tok1, err := CreateSession(db, u.ID, "198.51.100.1", "Firefox", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok2, err := CreateSession(db, u.ID, "198.51.100.2", "Chrome", now.Add(time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok3, err := CreateSession(db, u.ID, "198.51.100.3", "Safari", now.Add(2*time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Valid before 7 days, expired at 7 days.
-	if got, err := SessionUser(db, tok1, now.Add(SessionLifetime-time.Minute)); err != nil || got.Username != "alice" {
-		t.Fatalf("SessionUser valid: %+v %v", got, err)
-	}
-	if _, err := SessionUser(db, tok1, now.Add(SessionLifetime)); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("SessionUser expired: got %v, want ErrNotFound", err)
-	}
-
-	// Revoke one individual session by RowID.
-	list, err := ListSessions(db, u.ID, now.Add(3*time.Minute))
-	if err != nil || len(list) != 3 {
-		t.Fatalf("ListSessions: len=%d err=%v", len(list), err)
-	}
-	var tok2RowID int64
-	for _, s := range list {
-		if s.TokenHash == TokenID(tok2) {
-			tok2RowID = s.RowID
-		}
-	}
-	if ok, err := DeleteSessionByRowID(db, u.ID, tok2RowID); err != nil || !ok {
-		t.Fatalf("DeleteSessionByRowID: ok=%v err=%v", ok, err)
-	}
-	if _, err := SessionUser(db, tok2, now.Add(3*time.Minute)); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("tok2 should be gone: %v", err)
-	}
-
-	// Revoke other sessions keeps tok1 and drops tok3.
-	ended, err := DeleteOtherSessions(db, u.ID, tok1)
-	if err != nil || ended != 1 {
-		t.Fatalf("DeleteOtherSessions: ended=%d err=%v", ended, err)
-	}
-	if _, err := SessionUser(db, tok1, now.Add(3*time.Minute)); err != nil {
-		t.Fatalf("tok1 should remain valid: %v", err)
-	}
-	if _, err := SessionUser(db, tok3, now.Add(3*time.Minute)); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("tok3 should be gone: %v", err)
-	}
+	// Closed before the temp folder is removed: Windows cannot delete an open file.
+	t.Cleanup(func() { db.Close() })
+	return db
 }
 
 func TestImportLegacyAuthJSON(t *testing.T) {
-	db, dir := openTestDB(t)
-	hash, err := bcrypt.GenerateFromPassword([]byte(testPass), bcrypt.DefaultCost)
+	dir := t.TempDir()
+	db := openTestDB(t, filepath.Join(dir, DBFile))
+	hash, err := bcrypt.GenerateFromPassword([]byte(goodPassword), bcrypt.DefaultCost)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,105 +66,94 @@ func TestImportLegacyAuthJSON(t *testing.T) {
 	}
 }
 
-func TestAuditSearchAndPagination(t *testing.T) {
-	db, _ := openTestDB(t)
-	for i := 1; i <= 5; i++ {
-		if err := AddAudit(db, AuditEntry{
-			User:     "alice",
-			IP:       "10.0.0.1",
-			Action:   fmt.Sprintf("DELETE /api/pods/default/pod-%d", i),
-			Status:   "ok",
-			Commands: []string{fmt.Sprintf("kubectl delete pod pod-%d -n default", i)},
-		}); err != nil {
+// A database from before History has an audit_log full of lines. The migration
+// that creates History copies them in, so none is lost: the time becomes unix
+// seconds, the user name finds its account (0 when there is none), "error"
+// becomes "failed", and each command becomes a line "$ command" in the detail.
+func TestMigrationCopiesAuditLogIntoHistory(t *testing.T) {
+	// The History migration is the 7th entry: users, sessions, its index,
+	// audit_log, TOTP, settings, then History.
+	const before = 6
+	if len(migrations) <= before {
+		t.Fatalf("there are %d migrations, the History one (the 7th) is missing", len(migrations))
+	}
+
+	path := filepath.Join(t.TempDir(), DBFile)
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old.SetMaxOpenConns(1)
+	for i, m := range migrations[:before] {
+		if _, err := old.Exec(m); err != nil {
+			t.Fatalf("migration %d: %v", i+1, err)
+		}
+	}
+	if _, err := old.Exec(`PRAGMA user_version = 6`); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := old.Exec(`INSERT INTO users (username, password_hash, role, created_at) VALUES ('alice', 'x', 'admin', 1700000000)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct{ time, user, ip, action, status, detail, commands string }{
+		{"2026-11-22T12:00:00Z", "alice", "10.0.0.1", "POST /api/nodes/n1/cordon", "ok", "", `["kubectl cordon n1","kubectl get node n1"]`},
+		{"2026-11-22T12:05:00Z", "", "10.0.0.2", "login", "refused", "wrong user name or password", `[]`},
+		{"2026-11-22T12:10:00Z", "bob", "10.0.0.3", "DELETE /api/pods/default/p", "error", "boom", `[]`},
+	} {
+		_, err := old.Exec(`INSERT INTO audit_log (time, user, ip, action, status, detail, commands) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			row.time, row.user, row.ip, row.action, row.status, row.detail, row.commands)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-
-	page1, total, err := ListAudit(db, 2, 0, "")
-	if err != nil || total != 5 || len(page1) != 2 || page1[0].Action != "DELETE /api/pods/default/pod-5" {
-		t.Fatalf("page1: len=%d total=%d first=%+v err=%v", len(page1), total, page1, err)
-	}
-	page2, total, err := ListAudit(db, 2, 2, "")
-	if err != nil || total != 5 || len(page2) != 2 || page2[0].Action != "DELETE /api/pods/default/pod-3" {
-		t.Fatalf("page2: len=%d total=%d first=%+v err=%v", len(page2), total, page2, err)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
 	}
 
-	filtered, total, err := ListAudit(db, 10, 0, "POD-4")
-	if err != nil || total != 1 || len(filtered) != 1 || filtered[0].Commands[0] != "kubectl delete pod pod-4 -n default" {
-		t.Fatalf("filtered: %+v total=%d err=%v", filtered, total, err)
-	}
-}
+	db := openTestDB(t, path) // runs the History migration
 
-func TestTOTPStoreLifecycleAndReplayProtection(t *testing.T) {
-	db, _ := openTestDB(t)
-	u, err := CreateUser(db, "alice", testPass, RoleAdmin)
+	newest, err := ListEvents(db, 0, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.TOTPEnabled {
-		t.Fatal("new user should not have TOTP enabled")
+	if len(newest) != 3 {
+		t.Fatalf("%d lines in History, want 3: %+v", len(newest), newest)
+	}
+	// ListEvents is newest first; the audit order is the other way round.
+	events := []Event{newest[2], newest[1], newest[0]}
+	if !(events[0].ID < events[1].ID && events[1].ID < events[2].ID) {
+		t.Errorf("ids are not in audit order: %d, %d, %d", events[0].ID, events[1].ID, events[2].ID)
 	}
 
-	// EnsureTOTPSecret generates once and stays stable while disabled.
-	sec1, enabled, err := EnsureTOTPSecret(db, u.ID)
-	if err != nil || enabled || sec1 == "" {
-		t.Fatalf("EnsureTOTPSecret #1: sec=%q enabled=%v err=%v", sec1, enabled, err)
-	}
-	sec2, enabled, err := EnsureTOTPSecret(db, u.ID)
-	if err != nil || enabled || sec2 != sec1 {
-		t.Fatalf("EnsureTOTPSecret #2: sec=%q want %q enabled=%v err=%v", sec2, sec1, enabled, err)
-	}
-
-	// UseTOTPStep refuses before EnableTOTP.
-	if ok, err := UseTOTPStep(db, u.ID, 100); err != nil || ok {
-		t.Fatalf("UseTOTPStep before enable: ok=%v err=%v", ok, err)
-	}
-
-	// EnableTOTP marks enabled and records initial step.
-	if err := EnableTOTP(db, u.ID, 100); err != nil {
-		t.Fatalf("EnableTOTP: %v", err)
-	}
-	gotUser, err := GetUser(db, u.ID)
-	if err != nil || !gotUser.TOTPEnabled {
-		t.Fatalf("GetUser after enable: %+v err=%v", gotUser, err)
-	}
-	// JSON serialization of User must never include totp_secret.
-	rawUser, _ := json.Marshal(gotUser)
-	if strings.Contains(string(rawUser), sec1) || strings.Contains(string(rawUser), "totp_secret") {
-		t.Fatalf("User JSON leaked TOTP secret: %s", rawUser)
+	for i, w := range []struct {
+		at       int64
+		userID   int64
+		username string
+		action   string
+		result   string
+		detail   string
+		ip       string
+	}{
+		{1795348800, aliceID, "alice", "POST /api/nodes/n1/cordon", ResultOK, "$ kubectl cordon n1\n$ kubectl get node n1", "10.0.0.1"},
+		{1795349100, 0, "", "login", ResultRefused, "wrong user name or password", "10.0.0.2"},
+		{1795349400, 0, "bob", "DELETE /api/pods/default/p", ResultFailed, "boom", "10.0.0.3"},
+	} {
+		e := events[i]
+		if e.At != w.at || e.UserID != w.userID || e.Username != w.username || e.Action != w.action ||
+			e.Result != w.result || e.Detail != w.detail || e.IP != w.ip || e.Target != "" {
+			t.Errorf("line %d = %+v, want %+v", i+1, e, w)
+		}
 	}
 
-	// Replay at same or earlier step is refused; strictly newer step succeeds once.
-	if ok, err := UseTOTPStep(db, u.ID, 100); err != nil || ok {
-		t.Fatalf("UseTOTPStep same step: ok=%v err=%v", ok, err)
-	}
-	if ok, err := UseTOTPStep(db, u.ID, 99); err != nil || ok {
-		t.Fatalf("UseTOTPStep older step: ok=%v err=%v", ok, err)
-	}
-	if ok, err := UseTOTPStep(db, u.ID, 101); err != nil || !ok {
-		t.Fatalf("UseTOTPStep next step: ok=%v err=%v", ok, err)
-	}
-	if ok, err := UseTOTPStep(db, u.ID, 101); err != nil || ok {
-		t.Fatalf("UseTOTPStep replay of 101: ok=%v err=%v", ok, err)
-	}
-
-	// ResetTOTP clears secret, enabled flag, last step, and revokes all sessions.
-	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-	tok, err := CreateSession(db, u.ID, "198.51.100.1", "Browser", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ResetTOTP(db, u.ID); err != nil {
-		t.Fatalf("ResetTOTP: %v", err)
-	}
-	if _, err := SessionUser(db, tok, now); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("session should be revoked after ResetTOTP: got %v", err)
-	}
-	secAfter, enabledAfter, err := TOTPSecret(db, u.ID)
-	if err != nil || enabledAfter || secAfter != "" {
-		t.Fatalf("TOTPSecret after reset: sec=%q enabled=%v err=%v", secAfter, enabledAfter, err)
-	}
-	if err := ResetTOTP(db, 99999); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ResetTOTP missing user: got %v, want ErrNotFound", err)
+	// audit_log stays, read by nothing, until a later migration drops it.
+	var rows int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&rows); err != nil || rows != 3 {
+		t.Errorf("audit_log has %d rows (%v), want 3", rows, err)
 	}
 }

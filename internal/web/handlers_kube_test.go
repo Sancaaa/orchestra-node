@@ -28,13 +28,13 @@ func TestHandlersKubeWithStubAndErrorEnvelopes(t *testing.T) {
 		{Match: []string{"delete", "pod", "missing"}, Stderr: "pods \"missing\" not found\n", ExitCode: 1},
 	})
 
-	env := newTestEnv(t)
-	_, viewer := env.createUser("viewer", store.RoleViewer)
-	_, operator := env.createUser("operator", store.RoleOperator)
-	_, admin := env.createUser("admin", store.RoleAdmin)
+	a := newTestApp(t)
+	_, viewer := a.user("viewer", store.RoleViewer)
+	_, operator := a.user("operator", store.RoleOperator)
+	_, admin := a.user("admin", store.RoleAdmin)
 
 	// Consolidated GET /api/overview works for viewer and returns nodes + commands.
-	ovRec := env.do(http.MethodGet, "/api/overview", viewer, nil, true)
+	ovRec := a.do(http.MethodGet, "/api/overview", viewer, nil)
 	if ovRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/overview: got %d (%s)", ovRec.Code, ovRec.Body.String())
 	}
@@ -50,7 +50,7 @@ func TestHandlersKubeWithStubAndErrorEnvelopes(t *testing.T) {
 	}
 
 	// List error envelope: kubectl failure on GET /api/pods returns 200 with empty items + error.
-	podsRec := env.do(http.MethodGet, "/api/pods?namespace=all", viewer, nil, true)
+	podsRec := a.do(http.MethodGet, "/api/pods?namespace=all", viewer, nil)
 	if podsRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/pods on error: got %d, want 200", podsRec.Code)
 	}
@@ -66,7 +66,7 @@ func TestHandlersKubeWithStubAndErrorEnvelopes(t *testing.T) {
 	}
 
 	// Action error envelope: kubectl failure on DELETE pod returns 400 with error + commands.
-	delRec := env.do(http.MethodDelete, "/api/pods/default/missing", operator, nil, true)
+	delRec := a.do(http.MethodDelete, "/api/pods/default/missing", operator, nil)
 	if delRec.Code != http.StatusBadRequest {
 		t.Fatalf("DELETE missing pod: got %d, want 400", delRec.Code)
 	}
@@ -82,10 +82,10 @@ func TestHandlersKubeWithStubAndErrorEnvelopes(t *testing.T) {
 	}
 
 	// Operator can scale and exec (non-zero pod exit code still answers 200 with exit_code).
-	if rec := env.do(http.MethodPost, "/api/workloads/default/deployment/web/scale", operator, map[string]int{"replicas": 3}, true); rec.Code != http.StatusOK {
+	if rec := a.do(http.MethodPost, "/api/workloads/default/deployment/web/scale", operator, map[string]int{"replicas": 3}); rec.Code != http.StatusOK {
 		t.Fatalf("operator scale: got %d (%s)", rec.Code, rec.Body.String())
 	}
-	execRec := env.do(http.MethodPost, "/api/pods/default/web-1/exec", operator, map[string]string{"command": "false"}, true)
+	execRec := a.do(http.MethodPost, "/api/pods/default/web-1/exec", operator, map[string]string{"command": "false"})
 	if execRec.Code != http.StatusOK {
 		t.Fatalf("operator exec: got %d (%s)", execRec.Code, execRec.Body.String())
 	}
@@ -99,16 +99,16 @@ func TestHandlersKubeWithStubAndErrorEnvelopes(t *testing.T) {
 
 	// RBAC check with real stub: viewer cannot cordon (403), operator can cordon (200)
 	// but cannot delete node (403), admin can delete node (200).
-	if rec := env.do(http.MethodPost, "/api/nodes/n1/cordon", viewer, nil, true); rec.Code != http.StatusForbidden {
+	if rec := a.do(http.MethodPost, "/api/nodes/n1/cordon", viewer, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("viewer cordon: got %d, want 403", rec.Code)
 	}
-	if rec := env.do(http.MethodPost, "/api/nodes/n1/cordon", operator, nil, true); rec.Code != http.StatusOK {
+	if rec := a.do(http.MethodPost, "/api/nodes/n1/cordon", operator, nil); rec.Code != http.StatusOK {
 		t.Fatalf("operator cordon: got %d, want 200", rec.Code)
 	}
-	if rec := env.do(http.MethodDelete, "/api/nodes/n1", operator, nil, true); rec.Code != http.StatusForbidden {
+	if rec := a.do(http.MethodDelete, "/api/nodes/n1", operator, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("operator delete node: got %d, want 403", rec.Code)
 	}
-	if rec := env.do(http.MethodDelete, "/api/nodes/n1", admin, nil, true); rec.Code != http.StatusOK {
+	if rec := a.do(http.MethodDelete, "/api/nodes/n1", admin, nil); rec.Code != http.StatusOK {
 		t.Fatalf("admin delete node: got %d, want 200", rec.Code)
 	}
 }
@@ -117,29 +117,29 @@ func TestSingleTaskLockReturns409Conflict(t *testing.T) {
 	kubetest.Install(t, []kubetest.Rule{
 		{Match: []string{"drain", "n1"}, Stdout: "node/n1 drained\n", DelayMs: 350},
 	})
-	env := newTestEnv(t)
-	_, operator := env.createUser("operator", store.RoleOperator)
+	a := newTestApp(t)
+	_, operator := a.user("operator", store.RoleOperator)
 
 	var wg sync.WaitGroup
 	wg.Add(1)
 	firstCode := 0
 	go func() {
 		defer wg.Done()
-		rec := env.do(http.MethodPost, "/api/nodes/n1/drain", operator, nil, true)
+		rec := a.do(http.MethodPost, "/api/nodes/n1/drain", operator, nil)
 		firstCode = rec.Code
 	}()
 
 	// Wait briefly until the first task acquires the lock.
 	deadline := time.Now().Add(2 * time.Second)
-	for env.h.running() == "" && time.Now().Before(deadline) {
+	for a.s.running() == "" && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if env.h.running() == "" {
+	if a.s.running() == "" {
 		t.Fatal("first task never acquired the lock")
 	}
 
 	// Second concurrent task must be refused with 409 Conflict.
-	second := env.do(http.MethodPost, "/api/nodes/n1/drain", operator, nil, true)
+	second := a.do(http.MethodPost, "/api/nodes/n1/drain", operator, nil)
 	if second.Code != http.StatusConflict {
 		t.Fatalf("concurrent task: got %d, want 409 (%s)", second.Code, second.Body.String())
 	}

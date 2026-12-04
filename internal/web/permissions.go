@@ -12,6 +12,7 @@ const (
 	ActionOperate     Action = "operate"
 	ActionClusterRoot Action = "cluster.admin"
 	ActionManageUsers Action = "users.manage"
+	ActionSettings    Action = "settings.manage"
 )
 
 // roleRank orders global roles: higher roles include every lower capability.
@@ -28,6 +29,7 @@ var minRole = map[Action]string{
 	ActionOperate:     store.RoleOperator,
 	ActionClusterRoot: store.RoleAdmin,
 	ActionManageUsers: store.RoleAdmin,
+	ActionSettings:    store.RoleAdmin,
 }
 
 // can reports whether u may perform a. Unknown actions, unknown roles, and

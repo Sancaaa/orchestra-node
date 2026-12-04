@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 package store
 
 import (
@@ -11,6 +13,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// The three roles, lowest first (roadmap, "Roles"). What each may do is decided
+// in one place, can() in internal/web/permissions.go.
 const (
 	RoleViewer   = "viewer"
 	RoleOperator = "operator"
@@ -19,10 +23,12 @@ const (
 
 const (
 	MinPasswordLen = 10
-	// bcrypt only reads the first 72 bytes, so longer passwords are refused.
+	// bcrypt only looks at the first 72 bytes. Accepting a longer password would
+	// silently ignore the rest, so it is refused instead.
 	MaxPasswordLen = 72
 )
 
+// These messages are shown to people as they are, so they are sentences.
 var (
 	ErrNotFound        = errors.New("not found")
 	ErrUsernameTaken   = errors.New("That user name is already taken.")
@@ -34,8 +40,8 @@ var (
 
 var usernameRe = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
 
-// User is the public view of an account. Password hashes and TOTP secrets are
-// never included.
+// User is a person who can log in. The password hash and TOTP secret are never
+// part of it: they are read by the functions that need them, and go nowhere else.
 type User struct {
 	ID          int64  `json:"id"`
 	Username    string `json:"username"`
@@ -49,10 +55,14 @@ func ValidRole(role string) bool {
 	return role == RoleViewer || role == RoleOperator || role == RoleAdmin
 }
 
+// NormalizeUsername makes "Admin " and "admin" the same person.
 func NormalizeUsername(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }
 
+// HashPassword checks a new password's length and hashes it. bcrypt is slow on
+// purpose (about 50 ms), so guessing from a stolen database is slow too, and it
+// salts every hash itself.
 func HashPassword(password string) (string, error) {
 	if len(password) < MinPasswordLen || len(password) > MaxPasswordLen {
 		return "", ErrInvalidPassword
@@ -64,8 +74,14 @@ func HashPassword(password string) (string, error) {
 	return string(hash), nil
 }
 
+func isUniqueViolation(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
 const userColumns = `id, username, role, disabled, totp_enabled, created_at`
 
+// CreateUser adds a user. The CLI creates the first admin with it, the Users
+// page everyone after.
 func CreateUser(db *sql.DB, username, password, role string) (User, error) {
 	username = NormalizeUsername(username)
 	if !usernameRe.MatchString(username) {
@@ -83,7 +99,7 @@ func CreateUser(db *sql.DB, username, password, role string) (User, error) {
 	res, err := db.Exec(
 		`INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)`,
 		username, hash, role, now)
-	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") {
+	if isUniqueViolation(err) {
 		return User{}, ErrUsernameTaken
 	}
 	if err != nil {
@@ -96,8 +112,9 @@ func CreateUser(db *sql.DB, username, password, role string) (User, error) {
 	return User{ID: id, Username: username, Role: role, CreatedAt: now}, nil
 }
 
-// FindForLogin returns the user and their bcrypt hash, including disabled
-// accounts so callers still run bcrypt for constant-time responses.
+// FindForLogin returns the user with that name and the hash of their password.
+// A disabled user is returned too: the caller checks the password first, so
+// that "disabled" and "wrong password" take equally long.
 func FindForLogin(db *sql.DB, username string) (User, string, error) {
 	var u User
 	var hash string
@@ -115,6 +132,7 @@ func FindForLogin(db *sql.DB, username string) (User, string, error) {
 	return u, hash, nil
 }
 
+// PasswordHash is for checking a user's current password (changing it).
 func PasswordHash(db *sql.DB, id int64) (string, error) {
 	var hash string
 	err := db.QueryRow(`SELECT password_hash FROM users WHERE id = ?`, id).Scan(&hash)
@@ -131,22 +149,6 @@ func GetUser(db *sql.DB, id int64) (User, error) {
 	var u User
 	var disabled, totpEnabled int
 	err := db.QueryRow(`SELECT `+userColumns+` FROM users WHERE id = ?`, id).
-		Scan(&u.ID, &u.Username, &u.Role, &disabled, &totpEnabled, &u.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return User{}, ErrNotFound
-	}
-	if err != nil {
-		return User{}, fmt.Errorf("read the user: %w", err)
-	}
-	u.Disabled = disabled == 1
-	u.TOTPEnabled = totpEnabled == 1
-	return u, nil
-}
-
-func GetUserByName(db *sql.DB, username string) (User, error) {
-	var u User
-	var disabled, totpEnabled int
-	err := db.QueryRow(`SELECT `+userColumns+` FROM users WHERE username = ?`, NormalizeUsername(username)).
 		Scan(&u.ID, &u.Username, &u.Role, &disabled, &totpEnabled, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
@@ -188,8 +190,9 @@ func CountUsers(db *sql.DB) (int, error) {
 	return n, nil
 }
 
-// SetPassword replaces a user's password hash. Callers choose whether to revoke
-// all sessions (CLI/admin reset) or only other sessions (self-change).
+// SetPassword replaces a user's password. Ending their sessions is the
+// caller's decision: a reset ends all of them, a person changing their own
+// password keeps the one they are using.
 func SetPassword(db *sql.DB, id int64, password string) error {
 	hash, err := HashPassword(password)
 	if err != nil {
@@ -202,8 +205,12 @@ func SetPassword(db *sql.DB, id int64, password string) error {
 	return expectOne(res, db, id)
 }
 
-// SetRole changes a user's role. Demoting the last enabled admin is refused
-// atomically inside the SQL UPDATE (OD-08).
+// SetRole changes a user's role. Taking the admin role from the last enabled
+// admin is refused (ErrLastAdmin).
+//
+// The rule is part of the UPDATE itself, not a check before it: two admins
+// demoting each other at the same moment would both pass a check made first,
+// and leave nobody in charge. One statement is decided by SQLite one at a time.
 func SetRole(db *sql.DB, id int64, role string) error {
 	if !ValidRole(role) {
 		return ErrInvalidRole
@@ -218,8 +225,9 @@ func SetRole(db *sql.DB, id int64, role string) error {
 	return expectOne(res, db, id)
 }
 
-// SetDisabled disables or enables a user. Disabling the last enabled admin is
-// refused atomically inside SQL; disabling ends all of that user's sessions.
+// SetDisabled disables or enables a user. Disabling also ends all their
+// sessions, so it takes effect at once; the last enabled admin cannot be
+// disabled (ErrLastAdmin), for the reason given at SetRole.
 func SetDisabled(db *sql.DB, id int64, disabled bool) error {
 	flag := 0
 	if disabled {
@@ -241,6 +249,8 @@ func SetDisabled(db *sql.DB, id int64, disabled bool) error {
 	return nil
 }
 
+// expectOne turns "no row was changed" into the reason: the user is not there,
+// or the last-admin rule stopped the change.
 func expectOne(res sql.Result, db *sql.DB, id int64) error {
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -250,126 +260,111 @@ func expectOne(res sql.Result, db *sql.DB, id int64) error {
 		return nil
 	}
 	if _, err := GetUser(db, id); err != nil {
-		return err
+		return err // ErrNotFound, or a real error
 	}
 	return ErrLastAdmin
 }
 
-// TOTPSecret reads a user's stored TOTP secret and enabled flag without
-// generating or mutating anything.
-func TOTPSecret(db *sql.DB, userID int64) (secret string, enabled bool, err error) {
-	var flag int
-	err = db.QueryRow(`SELECT totp_secret, totp_enabled FROM users WHERE id = ?`, userID).Scan(&secret, &flag)
+// TOTPSecret reads a user's stored TOTP secret and whether TOTP is enabled.
+func TOTPSecret(db *sql.DB, userID int64) (string, bool, error) {
+	var secret string
+	var enabled int
+	err := db.QueryRow(`SELECT totp_secret, totp_enabled FROM users WHERE id = ?`, userID).Scan(&secret, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, ErrNotFound
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read TOTP state: %w", err)
+		return "", false, fmt.Errorf("read totp state: %w", err)
 	}
-	return secret, flag == 1, nil
+	return secret, enabled == 1, nil
 }
 
-// EnsureTOTPSecret returns a user's TOTP secret and enabled state. If TOTP is
-// not yet enabled and no secret has been generated yet, it generates and
-// persists a new secret while leaving totp_enabled = 0.
-func EnsureTOTPSecret(db *sql.DB, userID int64) (secret string, enabled bool, err error) {
-	tx, err := db.Begin()
-	if err != nil {
-		return "", false, fmt.Errorf("begin TOTP secret setup: %w", err)
+// EnsureTOTPSecret returns a user's TOTP secret and enabled flag. When TOTP is
+// not yet enabled and no pending secret exists, it generates and stores one
+// atomically so concurrent first-time logins see the same secret.
+func EnsureTOTPSecret(db *sql.DB, userID int64) (string, bool, error) {
+	secret, enabled, err := TOTPSecret(db, userID)
+	if err != nil || enabled || secret != "" {
+		return secret, enabled, err
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	var flag int
-	err = tx.QueryRow(`SELECT totp_secret, totp_enabled FROM users WHERE id = ?`, userID).Scan(&secret, &flag)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, ErrNotFound
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("read TOTP state: %w", err)
-	}
-	if flag == 1 || secret != "" {
-		return secret, flag == 1, nil
-	}
-
-	secret, err = GenerateTOTPSecret()
+	candidate, err := GenerateTOTPSecret()
 	if err != nil {
 		return "", false, err
 	}
-	if _, err := tx.Exec(
+	if _, err := db.Exec(
 		`UPDATE users SET totp_secret = ? WHERE id = ? AND totp_enabled = 0 AND totp_secret = ''`,
-		secret, userID); err != nil {
-		return "", false, fmt.Errorf("store TOTP secret: %w", err)
+		candidate, userID,
+	); err != nil {
+		return "", false, fmt.Errorf("store totp secret: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return "", false, fmt.Errorf("commit TOTP secret: %w", err)
-	}
-	return secret, false, nil
+	return TOTPSecret(db, userID)
 }
 
-// EnableTOTP marks TOTP enabled for userID and records the verified time step.
-func EnableTOTP(db *sql.DB, userID, step int64) error {
+// EnableTOTP activates TOTP for a user after their first valid code and records
+// the step so that same code cannot be replayed.
+func EnableTOTP(db *sql.DB, userID int64, step int64) error {
 	res, err := db.Exec(
-		`UPDATE users SET totp_enabled = 1, totp_last_step = ? WHERE id = ? AND totp_secret != ''`,
-		step, userID)
+		`UPDATE users SET totp_enabled = 1, totp_last_step = ? WHERE id = ? AND totp_secret != '' AND totp_enabled = 0`,
+		step, userID,
+	)
 	if err != nil {
-		return fmt.Errorf("enable TOTP: %w", err)
+		return fmt.Errorf("enable totp: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("count TOTP rows: %w", err)
+		return fmt.Errorf("count changed rows: %w", err)
 	}
 	if n == 0 {
-		if _, err := GetUser(db, userID); err != nil {
-			return err
-		}
-		return errors.New("TOTP secret is not initialized")
+		return ErrNotFound
 	}
 	return nil
 }
 
-// UseTOTPStep atomically advances totp_last_step when step is strictly greater
-// than the last accepted step, preventing code replay within the same window.
-func UseTOTPStep(db *sql.DB, userID, step int64) (bool, error) {
+// UseTOTPStep atomically advances a user's last accepted TOTP step. It returns
+// false when the step was already used (or an earlier step was replayed).
+func UseTOTPStep(db *sql.DB, userID int64, step int64) (bool, error) {
 	res, err := db.Exec(
 		`UPDATE users SET totp_last_step = ? WHERE id = ? AND totp_enabled = 1 AND totp_last_step < ?`,
-		step, userID, step)
+		step, userID, step,
+	)
 	if err != nil {
-		return false, fmt.Errorf("record TOTP step: %w", err)
+		return false, fmt.Errorf("record totp step: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, fmt.Errorf("count TOTP step rows: %w", err)
+		return false, fmt.Errorf("count changed rows: %w", err)
 	}
-	return n > 0, nil
+	return n == 1, nil
 }
 
-// ResetTOTP clears a user's TOTP secret/state and revokes all of their sessions
-// atomically in a single transaction.
+// ResetTOTP clears a user's TOTP secret/state and deletes all of their sessions
+// in one transaction so they must enroll a new authenticator on next login.
 func ResetTOTP(db *sql.DB, userID int64) error {
 	tx, err := db.Begin()
 	if err != nil {
-		return fmt.Errorf("begin TOTP reset: %w", err)
+		return fmt.Errorf("begin totp reset: %w", err)
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer tx.Rollback()
 
 	res, err := tx.Exec(
 		`UPDATE users SET totp_secret = '', totp_enabled = 0, totp_last_step = 0 WHERE id = ?`,
-		userID)
+		userID,
+	)
 	if err != nil {
-		return fmt.Errorf("clear TOTP state: %w", err)
+		return fmt.Errorf("clear totp: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("count TOTP reset rows: %w", err)
+		return fmt.Errorf("count changed rows: %w", err)
 	}
 	if n == 0 {
 		return ErrNotFound
 	}
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
-		return fmt.Errorf("delete sessions on TOTP reset: %w", err)
+		return fmt.Errorf("delete the sessions: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit TOTP reset: %w", err)
+		return fmt.Errorf("commit totp reset: %w", err)
 	}
 	return nil
 }

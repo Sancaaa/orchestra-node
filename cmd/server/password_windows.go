@@ -1,3 +1,5 @@
+// From otherDashboard/kit (OD-36): edit it there, then run kitcheck -sync.
+
 //go:build windows
 
 package main
@@ -14,10 +16,11 @@ var (
 	setConsoleMode = kernel32.NewProc("SetConsoleMode")
 )
 
-const enableEchoInput = 0x0004 // ENABLE_ECHO_INPUT
+const enableEchoInput = 0x0004 // ENABLE_ECHO_INPUT of the Windows console
 
-// hideInput turns off console echo on stdin and returns a restore function.
-// An error means stdin is not a console (for example a pipe).
+// hideInput turns off the echo of the console on stdin and returns the function
+// that puts it back. An error means "stdin is not a console" (a pipe): there is
+// nothing to hide then.
 func hideInput() (restore func(), err error) {
 	handle := os.Stdin.Fd()
 	var mode uint32

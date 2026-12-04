@@ -15,9 +15,9 @@ import (
 
 // ------------------------------------------------------------- overview
 
-func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Overview(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	ov, err := h.mgr.Overview(&cmds)
+	ov, err := s.mgr.Overview(&cmds)
 	body := map[string]any{
 		"status":     ov.Status,
 		"nodes":      ov.Nodes,
@@ -35,54 +35,54 @@ func (h *Handler) Overview(w http.ResponseWriter, r *http.Request) {
 
 // ------------------------------------------------------------- nodes
 
-func (h *Handler) Nodes(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Nodes(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	nodes, err := h.mgr.Nodes(&cmds)
+	nodes, err := s.mgr.Nodes(&cmds)
 	writeList(w, nodes, cmds, err)
 }
 
-func (h *Handler) DescribeNode(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DescribeNode(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DescribeNode(&cmds, r.PathValue("name"))
+	out, err := s.mgr.DescribeNode(&cmds, r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) CordonNode(w http.ResponseWriter, r *http.Request) {
+func (s *Server) CordonNode(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.CordonNode(&cmds, r.PathValue("name"))
+	out, err := s.mgr.CordonNode(&cmds, r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) UncordonNode(w http.ResponseWriter, r *http.Request) {
+func (s *Server) UncordonNode(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.UncordonNode(&cmds, r.PathValue("name"))
+	out, err := s.mgr.UncordonNode(&cmds, r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) DrainNode(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DrainNode(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !k3s.ValidName(name) {
 		writeError(w, http.StatusBadRequest, "invalid node name")
 		return
 	}
-	h.stream(w, r, "draining "+name, func(out io.Writer) error { return h.mgr.DrainNode(name, out) })
+	s.stream(w, r, "draining "+name, func(out io.Writer) error { return s.mgr.DrainNode(name, out) })
 }
 
-func (h *Handler) DeleteNode(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DeleteNode(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DeleteNode(&cmds, r.PathValue("name"))
+	out, err := s.mgr.DeleteNode(&cmds, r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
 // ------------------------------------------------------------- namespaces
 
-func (h *Handler) Namespaces(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Namespaces(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	namespaces, err := h.mgr.Namespaces(&cmds)
+	namespaces, err := s.mgr.Namespaces(&cmds)
 	writeList(w, namespaces, cmds, err)
 }
 
-func (h *Handler) CreateNamespace(w http.ResponseWriter, r *http.Request) {
+func (s *Server) CreateNamespace(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
 	}
@@ -90,31 +90,31 @@ func (h *Handler) CreateNamespace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cmds k3s.Commands
-	out, err := h.mgr.CreateNamespace(&cmds, req.Name)
+	out, err := s.mgr.CreateNamespace(&cmds, req.Name)
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) DeleteNamespace(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DeleteNamespace(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DeleteNamespace(&cmds, r.PathValue("name"))
+	out, err := s.mgr.DeleteNamespace(&cmds, r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
 // ------------------------------------------------------------- workloads
 
-func (h *Handler) Workloads(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Workloads(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	workloads, err := h.mgr.Workloads(&cmds, r.URL.Query().Get("namespace"))
+	workloads, err := s.mgr.Workloads(&cmds, r.URL.Query().Get("namespace"))
 	writeList(w, workloads, cmds, err)
 }
 
-func (h *Handler) DescribeWorkload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DescribeWorkload(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DescribeWorkload(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"))
+	out, err := s.mgr.DescribeWorkload(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) ScaleWorkload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ScaleWorkload(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Replicas int `json:"replicas"`
 	}
@@ -122,41 +122,41 @@ func (h *Handler) ScaleWorkload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cmds k3s.Commands
-	out, err := h.mgr.ScaleWorkload(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"), req.Replicas)
+	out, err := s.mgr.ScaleWorkload(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"), req.Replicas)
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) RestartWorkload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) RestartWorkload(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.RestartWorkload(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"))
+	out, err := s.mgr.RestartWorkload(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) DeleteWorkload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DeleteWorkload(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DeleteWorkload(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"))
+	out, err := s.mgr.DeleteWorkload(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) WorkloadHistory(w http.ResponseWriter, r *http.Request) {
+func (s *Server) WorkloadHistory(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.WorkloadHistory(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"))
+	out, err := s.mgr.WorkloadHistory(&cmds, r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
 // UndoWorkload and SetImage are tasks: the change, then `kubectl rollout status`
 // until the new pods are ready. The names are checked first, so a bad request is
 // a 400 and not a task that fails at once.
-func (h *Handler) UndoWorkload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) UndoWorkload(w http.ResponseWriter, r *http.Request) {
 	ns, kind, name := r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name")
 	if err := k3s.CheckWorkload(ns, kind, name); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	h.stream(w, r, "rolling back "+name, func(out io.Writer) error { return h.mgr.UndoWorkload(ns, kind, name, out) })
+	s.stream(w, r, "rolling back "+name, func(out io.Writer) error { return s.mgr.UndoWorkload(ns, kind, name, out) })
 }
 
-func (h *Handler) SetImage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) SetImage(w http.ResponseWriter, r *http.Request) {
 	ns, kind, name := r.PathValue("namespace"), r.PathValue("kind"), r.PathValue("name")
 	var req struct {
 		Container string `json:"container"`
@@ -173,14 +173,14 @@ func (h *Handler) SetImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the container name or the image is not valid")
 		return
 	}
-	h.stream(w, r, "updating "+name, func(out io.Writer) error {
-		return h.mgr.SetImage(ns, kind, name, req.Container, req.Image, out)
+	s.stream(w, r, "updating "+name, func(out io.Writer) error {
+		return s.mgr.SetImage(ns, kind, name, req.Container, req.Image, out)
 	})
 }
 
 // Apply is `kubectl apply` for a manifest from the Deploy page. dry_run asks the
 // cluster to check it without changing anything.
-func (h *Handler) Apply(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Apply(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		YAML   string `json:"yaml"`
 		DryRun bool   `json:"dry_run"`
@@ -189,25 +189,25 @@ func (h *Handler) Apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cmds k3s.Commands
-	out, err := h.mgr.Apply(&cmds, req.YAML, req.DryRun)
+	out, err := s.mgr.Apply(&cmds, req.YAML, req.DryRun)
 	writeResult(w, out, cmds, err)
 }
 
 // ------------------------------------------------------------- pods
 
-func (h *Handler) Pods(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Pods(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	pods, err := h.mgr.Pods(&cmds, r.URL.Query().Get("namespace"))
+	pods, err := s.mgr.Pods(&cmds, r.URL.Query().Get("namespace"))
 	writeList(w, pods, cmds, err)
 }
 
-func (h *Handler) DescribePod(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DescribePod(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DescribePod(&cmds, r.PathValue("namespace"), r.PathValue("name"))
+	out, err := s.mgr.DescribePod(&cmds, r.PathValue("namespace"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) PodLogs(w http.ResponseWriter, r *http.Request) {
+func (s *Server) PodLogs(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	tail := 200
 	if text := q.Get("tail"); text != "" {
@@ -219,19 +219,19 @@ func (h *Handler) PodLogs(w http.ResponseWriter, r *http.Request) {
 		tail = n
 	}
 	var cmds k3s.Commands
-	out, err := h.mgr.PodLogs(&cmds, r.PathValue("namespace"), r.PathValue("name"), q.Get("container"), tail, q.Get("previous") == "true")
+	out, err := s.mgr.PodLogs(&cmds, r.PathValue("namespace"), r.PathValue("name"), q.Get("container"), tail, q.Get("previous") == "true")
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) DeletePod(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DeletePod(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DeletePod(&cmds, r.PathValue("namespace"), r.PathValue("name"))
+	out, err := s.mgr.DeletePod(&cmds, r.PathValue("namespace"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
 // ExecPod answers {"output", "exit_code", "commands"}. A command that fails inside
 // the pod is still a 200: its output is the answer the person asked for.
-func (h *Handler) ExecPod(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ExecPod(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Container string `json:"container"`
 		Command   string `json:"command"`
@@ -240,7 +240,7 @@ func (h *Handler) ExecPod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var cmds k3s.Commands
-	result, err := h.mgr.Exec(&cmds, r.PathValue("namespace"), r.PathValue("name"), req.Container, req.Command)
+	result, err := s.mgr.Exec(&cmds, r.PathValue("namespace"), r.PathValue("name"), req.Container, req.Command)
 	if err != nil {
 		writeResult(w, "", cmds, err)
 		return
@@ -251,15 +251,15 @@ func (h *Handler) ExecPod(w http.ResponseWriter, r *http.Request) {
 
 // ------------------------------------------------------------- config
 
-func (h *Handler) ConfigMaps(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ConfigMaps(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	maps, err := h.mgr.ConfigMaps(&cmds, r.URL.Query().Get("namespace"))
+	maps, err := s.mgr.ConfigMaps(&cmds, r.URL.Query().Get("namespace"))
 	writeList(w, maps, cmds, err)
 }
 
-func (h *Handler) ConfigMapData(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ConfigMapData(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	data, err := h.mgr.ConfigMapData(&cmds, r.PathValue("namespace"), r.PathValue("name"))
+	data, err := s.mgr.ConfigMapData(&cmds, r.PathValue("namespace"), r.PathValue("name"))
 	if err != nil {
 		writeResult(w, "", cmds, err)
 		return
@@ -267,9 +267,9 @@ func (h *Handler) ConfigMapData(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"data": data, "commands": commandsOf(cmds)})
 }
 
-func (h *Handler) Secrets(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Secrets(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	secrets, err := h.mgr.Secrets(&cmds, r.URL.Query().Get("namespace"))
+	secrets, err := s.mgr.Secrets(&cmds, r.URL.Query().Get("namespace"))
 	writeList(w, secrets, cmds, err)
 }
 
@@ -279,60 +279,60 @@ type configRequest struct {
 	Data      map[string]string `json:"data"`
 }
 
-func (h *Handler) CreateConfigMap(w http.ResponseWriter, r *http.Request) {
+func (s *Server) CreateConfigMap(w http.ResponseWriter, r *http.Request) {
 	var req configRequest
 	if !readBody(w, r, &req) {
 		return
 	}
 	var cmds k3s.Commands
-	out, err := h.mgr.CreateConfigMap(&cmds, req.Namespace, req.Name, req.Data)
+	out, err := s.mgr.CreateConfigMap(&cmds, req.Namespace, req.Name, req.Data)
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) CreateSecret(w http.ResponseWriter, r *http.Request) {
+func (s *Server) CreateSecret(w http.ResponseWriter, r *http.Request) {
 	var req configRequest
 	if !readBody(w, r, &req) {
 		return
 	}
 	var cmds k3s.Commands
-	out, err := h.mgr.CreateSecret(&cmds, req.Namespace, req.Name, req.Data)
+	out, err := s.mgr.CreateSecret(&cmds, req.Namespace, req.Name, req.Data)
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) DeleteConfigMap(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DeleteConfigMap(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DeleteConfigMap(&cmds, r.PathValue("namespace"), r.PathValue("name"))
+	out, err := s.mgr.DeleteConfigMap(&cmds, r.PathValue("namespace"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
-func (h *Handler) DeleteSecret(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DeleteSecret(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DeleteSecret(&cmds, r.PathValue("namespace"), r.PathValue("name"))
+	out, err := s.mgr.DeleteSecret(&cmds, r.PathValue("namespace"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }
 
 // ------------------------------------------------------------- network, storage, events
 
-func (h *Handler) Services(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Services(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	services, err := h.mgr.Services(&cmds, r.URL.Query().Get("namespace"))
+	services, err := s.mgr.Services(&cmds, r.URL.Query().Get("namespace"))
 	writeList(w, services, cmds, err)
 }
 
-func (h *Handler) Ingresses(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Ingresses(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	ingresses, err := h.mgr.Ingresses(&cmds, r.URL.Query().Get("namespace"))
+	ingresses, err := s.mgr.Ingresses(&cmds, r.URL.Query().Get("namespace"))
 	writeList(w, ingresses, cmds, err)
 }
 
 // Storage answers like a list, with {"claims", "volumes"} as its items.
-func (h *Handler) Storage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Storage(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	storage, err := h.mgr.Storage(&cmds, r.URL.Query().Get("namespace"))
+	storage, err := s.mgr.Storage(&cmds, r.URL.Query().Get("namespace"))
 	writeList(w, storage, cmds, err)
 }
 
-func (h *Handler) Events(w http.ResponseWriter, r *http.Request) {
+func (s *Server) Events(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	limit := 100
 	if text := q.Get("limit"); text != "" {
@@ -344,12 +344,12 @@ func (h *Handler) Events(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 	var cmds k3s.Commands
-	events, err := h.mgr.Events(&cmds, q.Get("namespace"), limit)
+	events, err := s.mgr.Events(&cmds, q.Get("namespace"), limit)
 	writeList(w, events, cmds, err)
 }
 
-func (h *Handler) DeleteClaim(w http.ResponseWriter, r *http.Request) {
+func (s *Server) DeleteClaim(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
-	out, err := h.mgr.DeleteClaim(&cmds, r.PathValue("namespace"), r.PathValue("name"))
+	out, err := s.mgr.DeleteClaim(&cmds, r.PathValue("namespace"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
 }

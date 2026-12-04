@@ -1,113 +1,60 @@
 package web
 
 import (
-	"crypto/tls"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"k3s-manager/internal/store"
 )
 
-func TestSameOrigin(t *testing.T) {
-	cases := []struct {
-		name   string
-		method string
-		header map[string]string
-		tls    bool
-		want   bool
-	}{
-		{"page loads itself", "GET", nil, false, true},
-		{"fetch from our page", "POST", map[string]string{"Origin": "http://10.0.0.5:8080", "Sec-Fetch-Site": "same-origin"}, false, true},
-		{"post without origin", "POST", nil, false, false},
-		{"post from another site", "POST", map[string]string{"Origin": "http://evil.example", "Sec-Fetch-Site": "cross-site"}, false, false},
-		{"post, origin of another site, no fetch metadata", "POST", map[string]string{"Origin": "http://evil.example"}, false, false},
-		{"delete from another port", "DELETE", map[string]string{"Origin": "http://10.0.0.5:9999"}, false, false},
-		// Reading is allowed (a link from a chat must open the page); only changing is guarded.
-		{"get from another site", "GET", map[string]string{"Sec-Fetch-Site": "cross-site"}, false, true},
-		{"post, same origin header but marked cross-site", "POST", map[string]string{"Origin": "http://10.0.0.5:8080", "Sec-Fetch-Site": "cross-site"}, false, false},
-		// Scheme checks: http vs https must match.
-		{"https origin against plain http", "POST", map[string]string{"Origin": "https://10.0.0.5:8080", "Sec-Fetch-Site": "same-origin"}, false, false},
-		{"http origin against direct tls", "POST", map[string]string{"Origin": "http://10.0.0.5:8080", "Sec-Fetch-Site": "same-origin"}, true, false},
-		{"https origin against direct tls", "POST", map[string]string{"Origin": "https://10.0.0.5:8080", "Sec-Fetch-Site": "same-origin"}, true, true},
-	}
-	for _, c := range cases {
-		r := httptest.NewRequest(c.method, "http://10.0.0.5:8080/api/x", nil)
-		if c.tls {
-			r.TLS = &tls.ConnectionState{}
-		}
-		for k, v := range c.header {
-			r.Header.Set(k, v)
-		}
-		if got := sameOrigin(r); got != c.want {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
-		}
-	}
-}
+// Secure wraps every route in main, so this is the check that the wrapping is
+// there: the headers on every answer, and a refusal for a change that another
+// site starts, even with a good session cookie. (sameOrigin and the headers of
+// Secure are the kit's code, written once; this tests orchestra's wiring.)
+func TestSecureWrapsTheRoutes(t *testing.T) {
+	a := newTestApp(t)
+	_, admin := a.user("alice", store.RoleAdmin)
 
-func TestSecureSetsSecurityHeadersAndAPINoStore(t *testing.T) {
-	handler := Secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
+	// The static page and an API answer both carry the headers; only the API is no-store.
+	page := a.do("GET", "/", nil, nil)
+	want(t, page, http.StatusOK)
+	if page.Header().Get("Content-Security-Policy") == "" || page.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		page.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Errorf("the page lacks security headers: %v", page.Header())
+	}
+	if cc := page.Header().Get("Cache-Control"); cc != "" {
+		t.Errorf("the page has Cache-Control %q, want none", cc)
+	}
+	me := a.do("GET", "/api/me", admin, nil)
+	want(t, me, http.StatusOK)
+	if cc := me.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("/api/me Cache-Control = %q, want no-store", cc)
+	}
 
-	// Static page gets CSP, nosniff, Referrer-Policy, Permissions-Policy, without no-store.
+	// A logout started from another site is refused before the route, and the
+	// session is still alive. The same request from the page works.
+	req := httptest.NewRequest("POST", "/api/logout", nil)
+	req.Header.Set("Origin", "http://evil.example")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.AddCookie(admin)
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
-	if rec.Header().Get("Content-Security-Policy") == "" {
-		t.Fatal("no Content-Security-Policy header")
-	}
-	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
-		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
-	}
-	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
-		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
-	}
-	if got := rec.Header().Get("Permissions-Policy"); got != "camera=(), microphone=(), geolocation=()" {
-		t.Fatalf("Permissions-Policy = %q, want camera=(), microphone=(), geolocation=()", got)
-	}
-	if got := rec.Header().Get("Cache-Control"); got != "" {
-		t.Fatalf("static route Cache-Control = %q, want empty", got)
-	}
+	a.handler.ServeHTTP(rec, req)
+	want(t, rec, http.StatusForbidden)
+	want(t, a.do("GET", "/api/me", admin, nil), http.StatusOK)
 
-	// API routes (authenticated, unauthenticated 401, and login) must all set Cache-Control: no-store.
-	env := newTestEnv(t)
-	if _, err := store.CreateUser(env.db, "alice", testPass, store.RoleAdmin); err != nil {
-		t.Fatal(err)
-	}
-	loginRec, cookie := env.login("alice", testPass)
-	if got := loginRec.Header().Get("Cache-Control"); got != "no-store" {
-		t.Fatalf("POST /api/login Cache-Control = %q, want no-store", got)
-	}
-
-	for _, tc := range []struct {
-		method string
-		path   string
-		cookie *http.Cookie
-		body   any
-	}{
-		{http.MethodGet, "/api/me", nil, nil},
-		{http.MethodGet, "/api/me", cookie, nil},
-		{http.MethodGet, "/api/audit", cookie, nil},
-		{http.MethodGet, "/api/configmaps/default/app", cookie, nil},
-		{http.MethodPost, "/api/cluster/token", cookie, map[string]string{"password": testPass}},
-		{http.MethodPost, "/api/cluster/kubeconfig", cookie, map[string]string{"server": "10.0.0.1", "password": testPass}},
-		{http.MethodPost, "/api/workers/script", cookie, map[string]any{"worker_ip": "10.0.0.2", "password": testPass}},
-	} {
-		r := env.do(tc.method, tc.path, tc.cookie, tc.body, true)
-		if got := r.Header().Get("Cache-Control"); got != "no-store" {
-			t.Errorf("%s %s (authed=%v): Cache-Control = %q, want no-store", tc.method, tc.path, tc.cookie != nil, got)
-		}
-		if got := r.Header().Get("Referrer-Policy"); got != "no-referrer" {
-			t.Errorf("%s %s: Referrer-Policy = %q, want no-referrer", tc.method, tc.path, got)
-		}
-		if got := r.Header().Get("Permissions-Policy"); got != "camera=(), microphone=(), geolocation=()" {
-			t.Errorf("%s %s: Permissions-Policy = %q", tc.method, tc.path, got)
-		}
-	}
+	// A change without an Origin (curl, a script) is refused too.
+	req = httptest.NewRequest("POST", "/api/logout", nil)
+	req.AddCookie(admin)
+	rec = httptest.NewRecorder()
+	a.handler.ServeHTTP(rec, req)
+	want(t, rec, http.StatusForbidden)
+	want(t, a.do("POST", "/api/logout", admin, nil), http.StatusNoContent)
 }
 
+// Behind Caddy: the address of the person comes from X-Forwarded-For, believed
+// only from loopback; and Secure compares the Origin with the Host as the
+// browser sent it (Caddy passes it on), never with X-Forwarded-Host.
 func TestBehindCaddyClientIPAndOrigin(t *testing.T) {
 	// X-Forwarded-For is believed only from loopback (Caddy).
 	r := httptest.NewRequest("POST", "http://k3s.example.com/api/login", nil)
@@ -125,49 +72,57 @@ func TestBehindCaddyClientIPAndOrigin(t *testing.T) {
 		t.Fatalf("clientIP non-loopback = %q, want 198.51.100.9", got)
 	}
 
-	// Origin matches public Host and X-Forwarded-Proto forwarded by Caddy.
-	r3 := httptest.NewRequest("POST", "http://k3s.example.com/api/login", nil)
+	// An empty last entry (a trailing comma) is skipped, not recorded as "".
+	r3 := httptest.NewRequest("GET", "/", nil)
 	r3.RemoteAddr = "127.0.0.1:43210"
-	r3.Header.Set("X-Forwarded-Proto", "https")
-	r3.Header.Set("Origin", "https://k3s.example.com")
-	if !sameOrigin(r3) {
-		t.Fatal("sameOrigin refused matching Caddy Host and https scheme")
+	r3.Header.Set("X-Forwarded-For", "")
+	if got := clientIP(r3); got != "127.0.0.1" {
+		t.Fatalf("clientIP without the header = %q, want 127.0.0.1", got)
+	}
+	r3.Header.Set("X-Forwarded-For", "203.0.113.5,")
+	if got := clientIP(r3); got != "127.0.0.1" {
+		t.Fatalf("clientIP with an empty last entry = %q, want the peer 127.0.0.1", got)
 	}
 
-	// Downgraded http Origin against Caddy https request is refused.
-	r3.Header.Set("Origin", "http://k3s.example.com")
-	if sameOrigin(r3) {
-		t.Fatal("sameOrigin allowed http Origin on forwarded https request")
+	// Origin against the public Host and the X-Forwarded-Proto that Caddy adds.
+	reached := false
+	secure := Secure(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached = true }))
+	post := func(remoteAddr, host, origin string, headers map[string]string) int {
+		reached = false
+		req := httptest.NewRequest("POST", "http://"+host+"/api/login", nil)
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("Origin", origin)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		secure.ServeHTTP(rec, req)
+		return rec.Code
 	}
+	proxied := map[string]string{"X-Forwarded-Proto": "https"}
 
-	// Forged X-Forwarded-Proto from non-loopback is ignored, so https Origin is refused.
-	r3.RemoteAddr = "198.51.100.9:43210"
-	r3.Header.Set("Origin", "https://k3s.example.com")
-	if sameOrigin(r3) {
-		t.Fatal("sameOrigin trusted X-Forwarded-Proto from non-loopback")
+	if code := post("127.0.0.1:43210", "k3s.example.com", "https://k3s.example.com", proxied); code != http.StatusOK || !reached {
+		t.Errorf("matching Caddy Host and https scheme: code=%d reached=%v, want 200", code, reached)
 	}
-
-	// X-Forwarded-Host from loopback is accepted, from non-loopback is refused.
-	r4 := httptest.NewRequest("POST", "http://127.0.0.1:8080/api/login", nil)
-	r4.RemoteAddr = "127.0.0.1:43210"
-	r4.Header.Set("X-Forwarded-Host", "k3s.example.com")
-	r4.Header.Set("X-Forwarded-Proto", "https")
-	r4.Header.Set("Origin", "https://k3s.example.com")
-	if !sameOrigin(r4) {
-		t.Fatal("sameOrigin refused X-Forwarded-Host from loopback")
+	// A downgraded http Origin against a request Caddy says is https is refused.
+	if code := post("127.0.0.1:43210", "k3s.example.com", "http://k3s.example.com", proxied); code != http.StatusForbidden || reached {
+		t.Errorf("http Origin on a forwarded https request: code=%d reached=%v, want 403", code, reached)
 	}
-	r4.RemoteAddr = "198.51.100.9:43210"
-	if sameOrigin(r4) {
-		t.Fatal("sameOrigin trusted X-Forwarded-Host from non-loopback")
+	// A forged X-Forwarded-Proto from a non-loopback peer is ignored, so the https Origin is refused.
+	if code := post("198.51.100.9:43210", "k3s.example.com", "https://k3s.example.com", proxied); code != http.StatusForbidden || reached {
+		t.Errorf("forged X-Forwarded-Proto: code=%d reached=%v, want 403", code, reached)
+	}
+	// X-Forwarded-Host is not read at all (the kit's Secure uses r.Host): an
+	// Origin that matches only the forwarded host is refused, even from Caddy.
+	forwardedHost := map[string]string{"X-Forwarded-Proto": "https", "X-Forwarded-Host": "k3s.example.com"}
+	if code := post("127.0.0.1:43210", "127.0.0.1:8080", "https://k3s.example.com", forwardedHost); code != http.StatusForbidden || reached {
+		t.Errorf("Origin matching only X-Forwarded-Host: code=%d reached=%v, want 403", code, reached)
 	}
 }
 
 func TestSSHJoinRequiresHTTPSOrLoopback(t *testing.T) {
-	env := newTestEnv(t)
-	if _, err := store.CreateUser(env.db, "alice", testPass, store.RoleAdmin); err != nil {
-		t.Fatal(err)
-	}
-	_, cookie := env.login("alice", testPass)
+	a := newTestApp(t)
+	_, cookie := a.user("alice", store.RoleAdmin)
 
 	send := func(remoteAddr, proto, xff, origin string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://k3s.example.com/api/workers/ssh-join", nil)
@@ -182,7 +137,7 @@ func TestSSHJoinRequiresHTTPSOrLoopback(t *testing.T) {
 		}
 		req.AddCookie(cookie)
 		rec := httptest.NewRecorder()
-		env.srv.ServeHTTP(rec, req)
+		a.handler.ServeHTTP(rec, req)
 		return rec
 	}
 
@@ -201,43 +156,5 @@ func TestSSHJoinRequiresHTTPSOrLoopback(t *testing.T) {
 	// Direct 127.0.0.1 passes the HTTPS check.
 	if rec := send("127.0.0.1:1234", "", "", "http://k3s.example.com"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("direct loopback: got %d, want 400", rec.Code)
-	}
-}
-
-func TestLoginLimiterBoundedMemory(t *testing.T) {
-	l := newLoginLimiter()
-	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
-	l.now = func() time.Time { return now }
-
-	// Flood with more than maxTracked distinct IPs within a single minute (none expired).
-	total := maxTracked + 250
-	for i := 0; i < total; i++ {
-		now = now.Add(time.Millisecond)
-		key := fmt.Sprintf("198.51.%d.%d", i/256, i%256)
-		if wait := l.begin(key); wait != 0 {
-			t.Fatalf("first attempt for %s had wait %v", key, wait)
-		}
-		if len(l.byKey) > maxTracked {
-			t.Fatalf("byKey exceeded maxTracked (%d): got %d at step %d", maxTracked, len(l.byKey), i)
-		}
-	}
-	if len(l.byKey) != maxTracked {
-		t.Fatalf("byKey length = %d, want %d", len(l.byKey), maxTracked)
-	}
-
-	// Oldest key (0) was evicted; newest key (total-1) is still tracked.
-	if _, ok := l.byKey["198.51.0.0"]; ok {
-		t.Fatal("oldest entry 198.51.0.0 should have been evicted")
-	}
-	newest := fmt.Sprintf("198.51.%d.%d", (total-1)/256, (total-1)%256)
-	if _, ok := l.byKey[newest]; !ok {
-		t.Fatalf("newest entry %s should still be tracked", newest)
-	}
-
-	// After forgetAfter, adding one new key prunes all expired entries first.
-	now = now.Add(forgetAfter + time.Second)
-	l.begin("203.0.113.1")
-	if len(l.byKey) != 1 {
-		t.Fatalf("after expiry prune, byKey length = %d, want 1", len(l.byKey))
 	}
 }
