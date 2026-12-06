@@ -6,9 +6,9 @@ import (
 	"net/http"
 )
 
-// The whole UI is in static/: one HTML file, one CSS file, one JS file and the
-// logo. They are compiled into the program (no build step, like headnode's D-06),
-// so installing the dashboard is copying one file.
+// The whole UI is in static/: index.html, style.css, the JS modules, and the
+// marks. They are compiled into the program (no build step, like headnode's
+// D-06), so installing the dashboard is copying one file.
 //
 //go:embed static
 var files embed.FS
@@ -22,6 +22,13 @@ func Static() (http.Handler, error) {
 	}
 	server := http.FileServer(http.FS(sub))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Registered without a method (a "GET /" pattern would clash with the
+		// method-less "/api/" catch-all), so it refuses other methods itself.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 		server.ServeHTTP(w, r)
 	}), nil

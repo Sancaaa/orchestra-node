@@ -8,16 +8,16 @@ import (
 	"path/filepath"
 	"time"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 const userUsage = `usage:
-  cplane-manager user create [--admin | -role viewer|operator|admin] [-data DIR] <name>
-  cplane-manager user passwd [-data DIR] <name>
-  cplane-manager user totp-reset [-data DIR] <name>
-  cplane-manager user disable [-data DIR] <name>
-  cplane-manager user enable [-data DIR] <name>
-  cplane-manager user list [-data DIR]`
+  orchestra-node user create [--admin | -role viewer|operator|admin] [-data DIR] <name>
+  orchestra-node user passwd [-data DIR] <name>
+  orchestra-node user totp-reset [-data DIR] <name>
+  orchestra-node user disable [-data DIR] <name>
+  orchestra-node user enable [-data DIR] <name>
+  orchestra-node user list [-data DIR]`
 
 func userCommand(args []string, defaultDir string) error {
 	if len(args) == 0 {
@@ -25,7 +25,7 @@ func userCommand(args []string, defaultDir string) error {
 	}
 	action := args[0]
 	flags := flag.NewFlagSet("user "+action, flag.ContinueOnError)
-	dataDir := flags.String("data", defaultDir, "folder where k3s-manager.db is stored")
+	dataDir := flags.String("data", defaultDir, "folder where orchestra-node.db is stored")
 	adminFlag := flags.Bool("admin", false, "create an admin user")
 	roleFlag := flags.String("role", "", "role for create: viewer, operator or admin")
 	if err := flags.Parse(args[1:]); err != nil {
@@ -35,11 +35,11 @@ func userCommand(args []string, defaultDir string) error {
 	switch action {
 	case "create", "passwd", "totp-reset", "disable", "enable":
 		if flags.NArg() != 1 {
-			return fmt.Errorf("give one user name after the flags:\n  cplane-manager user %s [-data DIR] <name>", action)
+			return fmt.Errorf("give one user name after the flags:\n  orchestra-node user %s [-data DIR] <name>", action)
 		}
 	case "list":
 		if flags.NArg() != 0 {
-			return errors.New("usage: cplane-manager user list [-data DIR]")
+			return errors.New("usage: orchestra-node user list [-data DIR]")
 		}
 	default:
 		return fmt.Errorf("unknown user command %q\n%s", action, userUsage)
@@ -153,7 +153,7 @@ func userCommand(args []string, defaultDir string) error {
 			return err
 		}
 		if len(users) == 0 {
-			fmt.Println("No users yet. Run: cplane-manager user create --admin <name>")
+			fmt.Println("No users yet. Run: orchestra-node user create --admin <name>")
 			return nil
 		}
 		fmt.Printf("%-24s %-10s %-10s %-10s %s\n", "USER", "ROLE", "STATUS", "TOTP", "CREATED")

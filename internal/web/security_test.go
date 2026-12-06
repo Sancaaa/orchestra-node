@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 // Secure wraps every route in main, so this is the check that the wrapping is

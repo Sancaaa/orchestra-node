@@ -2,12 +2,14 @@
 
 Self-hosted web dashboard for managing a **k3s** cluster directly from its control-plane node. Built as a single static `CGO_ENABLED=0` Go binary with pure-Go SQLite and an embedded zero-build web UI, wrapping `kubectl`, `k3s`, `systemctl`, and `/etc/rancher/k3s`—with **Show-command mode** surfacing the exact `kubectl` and system commands behind every view and action.
 
+> **Roadmap status:** K0–K8 are complete (including live VPS verification of K1–K6 and the K8 `orchestra-node` rename, Settings/sidebar cleanup, and frontend modularization). Next is **K9–K11** (Kubernetes expansion). See [docs/roadmap.md](docs/roadmap.md).
+
 ```
-Browser ──HTTPS + POST SSE──► Caddy ──HTTP──► cplane-manager (SQLite) ──► kubectl / k3s / systemctl
+Browser ──HTTPS + POST SSE──► Caddy ──HTTP──► orchestra-node (SQLite) ──► kubectl / k3s / systemctl
                                                       └── Go SSH (TOFU) ──► Worker Nodes
 ```
 
-The systemd service and binary are named `cplane-manager` (without `k3s` in the process name) so k3s's own `k3s-uninstall.sh` and `k3s-killall.sh` scripts do not terminate the dashboard during an uninstall initiated from the UI.
+The systemd service and binary are named `orchestra-node` (without `k3s` in the process name) so k3s's own `k3s-uninstall.sh` and `k3s-killall.sh` scripts do not terminate the dashboard during an uninstall initiated from the UI.
 
 ## Features
 
@@ -26,7 +28,7 @@ The systemd service and binary are named `cplane-manager` (without `k3s` in the 
 
 ### Show-command mode
 
-Toggle **Commands** in the sidebar footer to show or hide the CLI commands behind the UI:
+Toggle **Show commands** under **Settings → Interface** to show or hide the CLI commands behind the UI:
 - **By hand**: commands that populate the current page and related commands to know.
 - **Will run**: live command preview inside confirmation and form dialogs before execution.
 - **Ran**: exact normalized `kubectl` commands reported back by the server (and `$ <command>` lines in SSE task logs).
@@ -45,7 +47,7 @@ Permissions are defined in one table (`internal/web/permissions.go`) and verifie
 
 ## Security Model
 
-- **Root service protected by auth & RBAC**: `cplane-manager.service` runs as `root` (required for `systemctl`, `/etc/rancher/k3s`, and the k3s installer) with `PrivateTmp`, `NoNewPrivileges`, and `ProtectKernelTunables`. Listen on `127.0.0.1:8085` (default) behind Caddy with HTTPS.
+- **Root service protected by auth & RBAC**: `orchestra-node.service` runs as `root` (required for `systemctl`, `/etc/rancher/k3s`, and the k3s installer) with `PrivateTmp`, `NoNewPrivileges`, and `ProtectKernelTunables`. Listen on `127.0.0.1:8085` (default) behind Caddy with HTTPS.
 - **Default-deny auth, mandatory TOTP & SQLite sessions**: Every `/api/*` route except `POST /api/login` requires a valid session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, 7-day absolute lifetime, 256-bit token stored as SHA-256). Passwords use `bcrypt` (10–72 bytes) and **all users must authenticate with RFC 6238 TOTP** (6-digit HMAC-SHA1, 30s period, ±1 step window, atomic per-step replay protection). First login enrolls a Base32 secret / `otpauth://` URI before issuing a session cookie. Failed password and OTP attempts share bounded per-IP exponential backoff; secrets and codes are never logged or returned in user listings.
 - **Password re-authentication**: Revealing the cluster join token, downloading `kubeconfig`, generating a worker join script, and uninstalling k3s require re-entering the current admin's password.
 - **SSH join hardening**: Allowed only over HTTPS (or direct loopback) and verifies worker host keys via Trust-On-First-Use (`<data>/known_hosts`, mode `0600`), refusing connections if a host key changes.
@@ -61,8 +63,8 @@ Requirements: Go 1.27+ (`CGO_ENABLED=0` supported). On a machine without k3s ins
 ```sh
 go vet ./...
 go test ./...
-go run ./cmd/server user create --admin -data ./data admin
-go run ./cmd/server -data ./data -addr 127.0.0.1:8085
+go run ./cmd/orchestra-node user create --admin -data ./data admin
+go run ./cmd/orchestra-node -data ./data -addr 127.0.0.1:8085
 ```
 
 Open `http://127.0.0.1:8085` and sign in (browsers accept `Secure` cookies on `127.0.0.1` and `localhost`).
@@ -71,31 +73,29 @@ Open `http://127.0.0.1:8085` and sign in (browsers accept `Secure` cookies on `1
 
 ```sh
 ./scripts/build.sh                                      # build linux/amd64, linux/arm64, darwin binaries
-cplane-manager user create --admin [-data DIR] <name>   # create initial admin (default data: /var/lib/cplane-manager)
-cplane-manager user passwd|totp-reset|disable|enable|list [-data DIR] [name]
-cplane-manager -service install [-addr 127.0.0.1:8085]  # install systemd unit (Linux, root)
-cplane-manager -service status|restart|stop|uninstall
+orchestra-node user create --admin [-data DIR] <name>   # create initial admin (default data: /var/lib/orchestra-node)
+orchestra-node user passwd|totp-reset|disable|enable|list [-data DIR] [name]
+orchestra-node -service install [-addr 127.0.0.1:8085]  # install systemd unit (Linux, root)
+orchestra-node -service status|restart|stop|uninstall
 ```
 
 ### VPS deployment
 
 Deploy on a Linux control-plane VPS behind Caddy using `start.sh` (`sudo sh start.sh`, `sudo sh start.sh admin`, `sudo sh start.sh caddy k3s.example.com`). See [docs/deploy.md](docs/deploy.md) for sizing, firewall ports (including NAT-ed WireGuard workers), and upgrades.
 
-### Upgrading to the kit's accounts layer (OD-40)
+### Upgrading from `cplane-manager`
 
-- **Everybody logs in once again.** The session cookie is now `orchestra_session` (it was `cplane_session`). Passwords and authenticators are kept.
-- **The audit log becomes History.** The first start of the new version copies every `audit_log` row into the new `history` table (migration 6) and leaves `audit_log` in place, unread. The Audit page is now **History** (`#/history`).
-- **Profile** signs out all other sessions at once; signing out one chosen session is gone.
+- `orchestra-node -service install` stops and removes the legacy `cplane-manager.service` (and `k3s-manager.service`), migrates `/var/lib/cplane-manager` to `/var/lib/orchestra-node`, and renames `k3s-manager.db` to `orchestra-node.db` before running pending migrations.
 
 ## Project Layout & Stack
 
 ```
-cmd/server/         CLI entrypoint, slog logging, graceful shutdown, user subcommands
-internal/store/     SQLite persistence (k3s-manager.db: users, sessions, history, auth.json import)
+cmd/orchestra-node/ CLI entrypoint, slog logging, graceful shutdown, user subcommands
+internal/store/     SQLite persistence (orchestra-node.db: users, sessions, history, auth.json import)
 internal/k3s/       kubectl/k3s wrappers, cluster lifecycle, TOFU SSH join, config.yaml editor, kubetest/ stub harness
 internal/web/       HTTP route table, RBAC permissions, auth, users/profile, History, rate limiter, POST SSE, security middleware
-internal/service/   Linux systemd unit installer (cplane-manager.service)
-web/static/         Embedded vanilla JS/CSS SPA (no build step)
+internal/service/   Linux systemd unit installer (orchestra-node.service)
+web/static/         Embedded vanilla JS/CSS SPA (app.js, deploy.js, cluster.js, no build step)
 deploy/             Caddyfile template
 scripts/            Cross-compilation build script
 docs/               Deployment guide (docs/deploy.md) and roadmap (docs/roadmap.md)

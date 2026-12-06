@@ -103,7 +103,7 @@ func (m *Manager) ConfigMapData(cmds *Commands, namespace, name string) (map[str
 }
 
 // secretListTemplate asks kubectl to emit only metadata and key names so Secret
-// values never cross stdout into k3s-manager's memory (OD-21).
+// values never cross stdout into orchestra-node's memory (OD-21).
 const secretListTemplate = `go-template={{range .items}}{{.metadata.namespace}}{{"\t"}}{{.metadata.name}}{{"\t"}}{{.type}}{{"\t"}}{{.metadata.creationTimestamp}}{{"\t"}}{{range $k, $_ := .data}}{{$k}},{{end}}{{"\n"}}{{end}}`
 
 // Secrets lists Secrets with the names of their keys only.

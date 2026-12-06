@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"testing"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 // The sensitive endpoints ask for the logged-in person's password again

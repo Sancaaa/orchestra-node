@@ -1,8 +1,8 @@
-# Roadmap — k3s manager
+# orchestra-node — Roadmap
 
-Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order, and don't start the next milestone until every done criterion of the current one is checked. This is the same way of working as headnode's `docs/roadmap.md`, but it is k3s manager's own roadmap: its decisions are `OD-xx` in [`otherDashboard/decisions.md`](../../decisions.md), never headnode's.
+Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order, and don't start the next milestone until every done criterion of the current one is checked. This is the same way of working as headnode's `docs/roadmap.md`, but it is `orchestra-node`'s own roadmap: its decisions are `OD-xx` in [`otherDashboard/decisions.md`](../../decisions.md), never headnode's.
 
-**K0 is done. K1 through K6 and K7's code/tests are built; live VPS verification (K1–K6) remains (OD-21).** What may come later is in "After that" at the end.
+**K0 through K8 are done (including live VPS verification of K1–K6 and K8 cleanup, rename, Settings, and sidebar/JS modularization). Next: K9 — Deploy safety: Manifest Guardrails, `kubectl diff` & Jobs/CronJobs (OD-48).**
 
 The one fact behind K2 to K5: the dashboard runs `kubectl`, `systemctl` and the k3s installer **on the machine it runs on**. Deployed on a VPS, the VPS is the k3s control plane, and the dashboard is a web page on the internet that is cluster-admin of it. Nothing of that may be reachable without a login and HTTPS.
 
@@ -117,13 +117,84 @@ The idea: keep `kubectl` CLI (never add `client-go`, so Show-Command mode remain
   - Avoid pulling full Secret values on every Config poll where unnecessary (e.g., `-o custom-columns` or metadata-only listing if clean and compatible with Show-Command mode).
 - [x] **Fake/stub `kubectl` test harness (same pattern as `infra-manager`):**
   - Add unit/integration tests using a lightweight stub `kubectl` executable covering `internal/k3s` JSON parsers (`nodes`, `workloads`, `pods`, `network`, `storage`, `configmaps`, `events`) and `internal/web/handlers_kube.go` (including error envelopes, RBAC enforcement, and `409 Conflict` single-task lock).
-- [ ] **Live VPS verification (K1–K6):**
-  - Run through the end-to-end "Done when" checks for K1 through K6 on a real VPS + NAT-ed worker.
-  - Specifically verify whether `ProtectKernelTunables=true` in `cplane-manager.service` interferes with `get.k3s.io` / `sysctl` during live k3s install, and adjust the unit file + `docs/deploy.md` if needed.
+- [x] **Live VPS verification (K1–K6):**
+  - Run through the end-to-end "Done when" checks for K1 through K6 on a real VPS + NAT-ed worker (verified working on live VPS).
+  - Verify whether `ProtectKernelTunables=true` in `cplane-manager.service` interferes with `get.k3s.io` / `sysctl` during live k3s install, and adjust the unit file + `docs/deploy.md` if needed.
 
 **Done when:** `go test -count=1 ./...` covers `internal/k3s` parsers and `handlers_kube.go` via the stub harness with zero skipped core logic; Overview polling triggers a single lightweight request on a 10–15s cadence; and K1–K6 are verified end-to-end on a live VPS and checked off in this roadmap.
 
 ---
 
-## After that (not scheduled)
-To be chosen later by the owner: backups (k3s with embedded etcd: `k3s etcd-snapshot save/ls/restore` on a page, and off-site copies; with the default SQLite, a copy of `server/db`); a second server for high availability; an interactive shell in a pod; Helm charts; graphs of CPU and memory over time.
+## K8 — Tech debt cleanup, `orchestra-node` rename & UX parity (OD-48)
+The idea: pay down accumulated naming and UI debt **first** before adding new Kubernetes features, aligning `orchestra-node` with `infra-node` and `headnode`.
+
+- [x] **Backend & service rename (`k3s-manager` / `cplane-manager` → `orchestra-node`):**
+  - Rename Go module in `go.mod` (`k3s-manager` → `orchestra-node`) and update all internal imports (`internal/*`, `cmd/*`).
+  - Move `cmd/server/` to `cmd/orchestra-node/` and update `otherDashboard/kit/kit.json` (`"module": "orchestra-node"`, `cmd/orchestra-node/password*.go`), verifying `kitcheck` stays at `0 to fix`.
+  - Rename binary, systemd unit, system paths, and DB filename: `/usr/local/bin/orchestra-node`, `orchestra-node.service`, `/var/lib/orchestra-node`, `orchestra-node.db`. Note: `orchestra-node` contains no `"k3s"` substring, so `k3s-killall.sh` / `k3s-uninstall.sh` will not terminate it.
+  - Provide safe upgrade compatibility in `service install` and `store`: detect/stop legacy `cplane-manager.service` and migrate/reuse existing `/var/lib/cplane-manager/k3s-manager.db` cleanly so live VPS upgrades do not lose users or history.
+  - Drop dead legacy code/tables left over from OD-40 once verified (`audit_log` migration drop + removing unused `audit_test` remnants, keeping `audit.go`'s `audited()` adapter if still used by `server.go`), and update `start.sh`, `deploy/Caddyfile`, `README.md`, and `docs/deploy.md`.
+- [x] **Move `Show commands` toggle from sidebar to `Settings`:**
+  - Remove the **Show commands** toggle from `#sidebar-foot` (leaving `userBlock()` cleanly at the bottom of the sidebar, matching `infra-node`).
+  - Add an **Interface** section in **Settings** (`renderSettings`) housing **Show commands** (`localStorage` key `orchestra-node-commands` with one-time fallback read from `k3s-manager.show-commands`), keeping **By hand / Will run / Ran** working when enabled. Make it available/clear per browser preference (or under Profile/Settings consistently).
+- [x] **Structured, collapsible sidebar (matching `headnode` & `infra-node`):**
+  - Replace the flat 8-item list + `Tools` section with a clean, niche-focused Kubernetes navigation hierarchy:
+    - Primary top views: `Overview`, `Nodes`
+    - Collapsible sidebar groups (dropdowns, keeping the sidebar compact):
+      - **Workloads**: `Workloads`, `Pods`, `Deploy`
+      - **Resources**: `Network`, `Config`, `Storage`, `Namespaces`
+    - `Other dashboards` (positioned *before* `Admin`, matching `headnode` & `infra-node`)
+    - `Admin` (`.nav-label`): `Cluster`, `History`, `Users`, `Settings` (preserving RBAC visibility so `viewer`/`operator` still see `History` without exposing admin-only routes).
+- [x] **Frontend modularization (zero build step):**
+  - Split large sections (`Deploy`, `Cluster`) out of monolithic `web/static/app.js` into deferred `<script defer>` modules (`web/static/deploy.js`, etc.) verified by `web/embed_test.go` and `kitcheck`, keeping `app.js` maintainable before adding K9–K11 UI.
+
+**Done when:** `go vet ./...`, `go test -count=1 ./...`, `node --check web/static/*.js`, and `kitcheck` all pass; zero stale `k3s-manager` / `cplane-manager` names remain outside explicit legacy-migration paths; the sidebar uses structured collapsible groups with `Other dashboards` before `Admin`; and **Show commands** lives in **Settings** instead of the sidebar footer.
+
+---
+
+## K9 — Deploy safety: Manifest Guardrails, `kubectl diff` & Jobs/CronJobs (OD-48)
+The idea: bring `infra-node`-grade safety guardrails and preview diffs to Kubernetes manifests, and cover batch workloads.
+
+- [ ] **Manifest Guardrails engine (`internal/k3s` + `Deploy` UI):**
+  - Parse YAML manifests server-side (via `gopkg.in/yaml.v3` if approved for `orchestra-node`, or structured checks matching existing form fields) before `Apply` to emit structured **Pass / Warning / Blocked** findings: warn/confirm on `privileged: true`, `hostNetwork` / `hostPID` / `hostPath`, `:latest` image tags, running as UID `0`, and missing CPU/memory requests & limits; audit acknowledged warnings in `History`.
+- [ ] **Real `kubectl diff` preview (`Deploy`):**
+  - Add a **Diff preview** step (`kubectl diff -f -`) alongside `--dry-run=server` so operators see exact field-level changes before applying updates to existing resources.
+- [ ] **Jobs & CronJobs (`Workloads`):**
+  - Extend `Workloads` (`internal/k3s/workloads.go` + UI) to list `Job` and `CronJob` resources, inspect completions/schedule/last-run, trigger a manual run (`kubectl create job --from=cronjob/<name>`), and delete completed/failed jobs.
+
+**Done when:** `Deploy` flags risky manifest specs with explicit confirmation recorded in `History`, shows `kubectl diff` output on updates, and `Workloads` supports viewing, triggering, and deleting `Job`/`CronJob` resources with `kubetest` coverage.
+
+---
+
+## K10 — Live observability: Streaming Logs, Interactive Pod Shell & Resource Topology (OD-48)
+The idea: remove the friction of manual terminal checks for pod debugging and visualize Kubernetes resource wiring.
+
+- [ ] **Live streaming pod logs (`kubectl logs -f`):**
+  - Stream container logs over POST SSE (reusing `internal/web/sse.go` and bounded timeouts) with pause/auto-scroll and `--previous` support.
+- [ ] **Interactive pod shell (`xterm.js`, admin/operator audited):**
+  - Optional interactive WebSocket PTY terminal into a pod (`kubectl exec -it`) using vendored `xterm.js` (matching `headnode`), audited on session start/end, keeping existing non-interactive one-shot `exec` as a lightweight fallback.
+- [ ] **Read-only Resource Topology view:**
+  - Visualize `Ingress → Service → Workload / Pod → PVC` relationships per namespace so routing/endpoint issues (like 502s or unbound PVCs) are visible at a glance.
+
+**Done when:** streaming logs work cleanly over Caddy without buffering stalls, interactive pod exec respects RBAC and audits sessions, and Topology renders live relationships from cluster resources.
+
+---
+
+## K11 — Cluster operations: Helm Releases, `etcd-snapshot` & Multi-Context `kubeconfig` (OD-48)
+The idea: complete real-world k3s cluster operations while staying strictly within the Kubernetes domain.
+
+- [ ] **Helm releases viewer & safe upgrades:**
+  - Read-only listing of Helm releases (`helm list -A -o json`) with status, chart/app version, and values/manifest inspection; optional upgrade/rollback when `helm` binary is present (graceful degradation if `helm` is not installed).
+- [ ] **Cluster backups (`k3s etcd-snapshot`):**
+  - List, create, and manage `k3s etcd-snapshot` snapshots from the **Cluster** page (for HA/embedded-etcd or supported k3s setups, with clear capability notice on SQLite single-node installs).
+- [ ] **Multi-context / Remote `kubeconfig` switcher (optional):**
+  - Allow managing additional Kubernetes clusters via explicit `kubeconfig` contexts (`--kubeconfig` / `--context`, encrypted/stored with `0600` in `<data>`) so `orchestra-node` can inspect/operate remote clusters without requiring local `systemctl`.
+
+**Done when:** Helm releases (when `helm` is installed) and `etcd-snapshot` actions work end-to-end with `History` auditing, and remote `kubeconfig` contexts degrade `Cluster` systemd controls cleanly to read-only/remote mode.
+
+---
+
+## After the MVP (not scheduled)
+To be chosen later by the owner:
+- **Namespace-scoped RBAC:** viewer or operator permissions scoped to specific namespaces (matching group-scoped RBAC in `headnode`).
+- **Non-Kubernetes orchestrators (Docker Swarm, Nomad, etc.) — explicitly NOT planned:** single-host Docker/Compose belongs in `headnode`, VM/LXC + Ansible/Terraform belongs in `infra-node`, and CI/CD belongs in `factory-node`. `orchestra-node` stays focused on k3s / Kubernetes.

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"k3s-manager/internal/k3s/kubetest"
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/k3s/kubetest"
+	"orchestra-node/internal/store"
 )
 
 // A k3s POST or DELETE writes one line of History (audited): the action is

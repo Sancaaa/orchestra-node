@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strconv"
 
-	"k3s-manager/internal/k3s"
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/k3s"
+	"orchestra-node/internal/store"
 )
 
 // commandsOf turns the commands of a request into JSON: always a list, never null.

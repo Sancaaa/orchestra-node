@@ -9,7 +9,7 @@ rm -f bin/*
 
 build() {
   echo ">>> $1/$2"
-  CGO_ENABLED=0 GOOS="$1" GOARCH="$2" go build -ldflags="-s -w" -o "bin/cplane-manager-$1-$2" ./cmd/server
+  CGO_ENABLED=0 GOOS="$1" GOARCH="$2" go build -ldflags="-s -w" -o "bin/orchestra-node-$1-$2" ./cmd/orchestra-node
 }
 
 build linux amd64   # Proxmox, Debian, Ubuntu on x86-64

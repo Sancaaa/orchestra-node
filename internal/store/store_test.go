@@ -151,9 +151,32 @@ func TestMigrationCopiesAuditLogIntoHistory(t *testing.T) {
 		}
 	}
 
-	// audit_log stays, read by nothing, until a later migration drops it.
-	var rows int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&rows); err != nil || rows != 3 {
-		t.Errorf("audit_log has %d rows (%v), want 3", rows, err)
+	// Migration 7 drops the legacy audit_log table once its rows live in history.
+	var name string
+	err = db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'audit_log'`).Scan(&name)
+	if err == nil {
+		t.Errorf("audit_log table still exists after migration 7")
+	}
+}
+
+func TestOpenDBMigratesLegacyDBFile(t *testing.T) {
+	dir := t.TempDir()
+	legacyPath := filepath.Join(dir, legacyDBFile)
+	old := openTestDB(t, legacyPath)
+	if _, err := CreateUser(old, "alice", goodPassword, RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	newPath := filepath.Join(dir, DBFile)
+	db := openTestDB(t, newPath)
+	if _, err := os.Stat(legacyPath); !os.IsNotExist(err) {
+		t.Fatalf("legacy database %s still exists: %v", legacyPath, err)
+	}
+	u, _, err := FindForLogin(db, "alice")
+	if err != nil || u.Username != "alice" || u.Role != RoleAdmin {
+		t.Fatalf("user after DB rename = %+v (%v), want alice admin", u, err)
 	}
 }

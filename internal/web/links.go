@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strings"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 // Links to the other dashboards of this installation (OD-34, as headnode's D-90):

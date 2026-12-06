@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"k3s-manager/internal/k3s"
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/k3s"
+	"orchestra-node/internal/store"
 )
 
 // The helpers at the top (testPassword, testApp, newTestApp, user, session,

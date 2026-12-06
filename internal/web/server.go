@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"k3s-manager/internal/k3s"
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/k3s"
+	"orchestra-node/internal/store"
 )
 
 // Server holds what every request needs. Only one long task (install, upgrade,

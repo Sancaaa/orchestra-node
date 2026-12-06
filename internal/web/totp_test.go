@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 func TestTOTPEnrollmentNormalLoginAndReplayRejection(t *testing.T) {

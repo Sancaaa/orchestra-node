@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"k3s-manager/internal/k3s"
+	"orchestra-node/internal/k3s"
 )
 
 // The handlers for what is inside the cluster. Each one reads the URL, calls the

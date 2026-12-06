@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sets up (and updates) k3s manager (cplane-manager) on a Linux VPS from a git clone.
+# Sets up (and updates) orchestra-node on a Linux VPS from a git clone.
 #
 #   sudo sh start.sh                  build, install and (re)start the service
 #   sudo sh start.sh admin [NAME]     create a login user (asks for a password)
@@ -10,15 +10,16 @@
 # To update later:  git pull && sudo sh start.sh
 #
 # What it puts where (the data folder is the only thing to keep):
-#   /usr/local/bin/cplane-manager          the server program (with the web UI inside)
-#   /var/lib/cplane-manager/               k3s-manager.db (users, sessions, audit log) and known_hosts
-#   /etc/systemd/system/cplane-manager.service
+#   /usr/local/bin/orchestra-node          the server program (with the web UI inside)
+#   /var/lib/orchestra-node/               orchestra-node.db (users, sessions, history) and known_hosts
+#   /etc/systemd/system/orchestra-node.service
 #
 # Safe to run again: it rebuilds, replaces the program atomically and restarts.
-# It never touches k3s-manager.db or k3s.
+# Upgrades from cplane-manager migrate /var/lib/cplane-manager/k3s-manager.db
+# automatically and never touch k3s.
 
-BIN=/usr/local/bin/cplane-manager
-DATA_DIR=/var/lib/cplane-manager
+BIN=/usr/local/bin/orchestra-node
+DATA_DIR=/var/lib/orchestra-node
 ADDR=127.0.0.1:8085
 # Only needed to start building: Go downloads the exact version go.mod asks for.
 GO_BOOTSTRAP=1.23.4
@@ -35,7 +36,7 @@ export HOME
 
 cd "$(dirname "$0")" || die "cannot enter the project folder"
 ROOT=$(pwd)
-[ -f go.mod ] && [ -d cmd/server ] || die "$ROOT is not the k3s-manager project (no go.mod or cmd/server)"
+[ -f go.mod ] && [ -d cmd/orchestra-node ] || die "$ROOT is not the orchestra-node project (no go.mod or cmd/orchestra-node)"
 
 # ---------------------------------------------------------------- go
 
@@ -84,15 +85,15 @@ install_all() {
     export CGO_ENABLED
 
     tmp=$(mktemp -d) || die "cannot make a temporary folder"
-    say "Building cplane-manager..."
-    if ! go build -trimpath -ldflags "-s -w" -o "$tmp/cplane-manager" ./cmd/server; then
+    say "Building orchestra-node..."
+    if ! go build -trimpath -ldflags "-s -w" -o "$tmp/orchestra-node" ./cmd/orchestra-node; then
         rm -rf "$tmp"
         die "the build failed"
     fi
 
-    if ! "$tmp/cplane-manager" -service install -addr "$ADDR" -data "$DATA_DIR"; then
+    if ! "$tmp/orchestra-node" -service install -addr "$ADDR" -data "$DATA_DIR"; then
         rm -rf "$tmp"
-        journalctl -u cplane-manager -n 20 --no-pager
+        journalctl -u orchestra-node -n 20 --no-pager
         die "service install failed (the log is above)"
     fi
     rm -rf "$tmp"
@@ -181,13 +182,13 @@ case "${1:-install}" in
     admin)          shift; make_admin "$@" ;;
     caddy)          shift; setup_caddy "$@" ;;
     status)
-        systemctl status cplane-manager --no-pager || true
+        systemctl status orchestra-node --no-pager || true
         say ""
         if command -v curl >/dev/null 2>&1; then
             curl -fsS -o /dev/null -w "http://$ADDR answers with HTTP %{http_code}\n" "http://$ADDR/" || say "nothing answers on $ADDR"
         fi
         ;;
-    logs)           exec journalctl -u cplane-manager -f ;;
+    logs)           exec journalctl -u orchestra-node -f ;;
     -h|--help|help) sed -n '2,18p' "$0" ;;
     *)              die "unknown command \"$1\" (try: install, admin, caddy, status, logs)" ;;
 esac

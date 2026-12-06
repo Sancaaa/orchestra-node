@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"k3s-manager/internal/k3s/kubetest"
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/k3s/kubetest"
+	"orchestra-node/internal/store"
 )
 
 func TestHandlersKubeWithStubAndErrorEnvelopes(t *testing.T) {

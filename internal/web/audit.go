@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"strings"
 
-	"k3s-manager/internal/k3s"
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/k3s"
+	"orchestra-node/internal/store"
 )
 
 // auditWriter wraps http.ResponseWriter on POST and DELETE requests so one

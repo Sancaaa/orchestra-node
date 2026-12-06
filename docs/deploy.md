@@ -1,8 +1,8 @@
-# Deploying k3s manager on a VPS
+# Deploying orchestra-node on a VPS
 
-k3s manager (`cplane-manager`) runs on the Linux VPS that is your k3s control plane, behind Caddy for HTTPS. It listens on `127.0.0.1:8085` only (avoiding collision with `headnode` on `:8080` and `infra-manager` on `:8095`), so Caddy is the one door in from the internet.
+`orchestra-node` runs on the Linux VPS that is your k3s control plane, behind Caddy for HTTPS. It listens on `127.0.0.1:8085` only (avoiding collision with `headnode` on `:8080` and `infra-node` on `:8095`), so Caddy is the one door in from the internet.
 
-**Why it runs as root:** unlike headnode and infra manager, `cplane-manager` runs `systemctl` on `k3s`, writes `/etc/rancher/k3s/config.yaml`, reads `/etc/rancher/k3s/k3s.yaml`, and runs the k3s installer. Its systemd unit sets `PrivateTmp=true`, `NoNewPrivileges=true` and `ProtectKernelTunables=true`. **The login and 3-tier RBAC (`viewer < operator < admin`) protect root on the VPS** — use strong passwords, give day-to-day users `viewer` or `operator`, and keep port `8085` closed from outside.
+**Why it runs as root:** unlike `headnode` and `infra-node`, `orchestra-node` runs `systemctl` on `k3s`, writes `/etc/rancher/k3s/config.yaml`, reads `/etc/rancher/k3s/k3s.yaml`, and runs the k3s installer. Its systemd unit sets `PrivateTmp=true`, `NoNewPrivileges=true` and `ProtectKernelTunables=true`. **The login and 3-tier RBAC (`viewer < operator < admin`) protect root on the VPS** — use strong passwords, give day-to-day users `viewer` or `operator`, and keep port `8085` closed from outside.
 
 ## Requirements
 
@@ -35,7 +35,7 @@ sudo ufw enable
 
 ## 1. Quick setup with `start.sh`
 
-Clone the repository on the VPS, enter `otherDashboard/k3s-manager`, and run:
+Clone the repository on the VPS, enter `otherDashboard/orchestra-node`, and run:
 
 ```sh
 sudo sh start.sh                          # installs Go if needed, builds, installs systemd unit on 127.0.0.1:8085
@@ -48,26 +48,26 @@ Check that it is listening on loopback only:
 ```sh
 sh start.sh status
 ss -ltn | grep 8085                       # 127.0.0.1:8085, not 0.0.0.0
-ls -ld /var/lib/cplane-manager            # drwx------ root root
+ls -ld /var/lib/orchestra-node            # drwx------ root root
 ```
 
-If another dashboard (such as headnode or infra manager) already uses Caddy on the same VPS, `start.sh caddy` backs up `/etc/caddy/Caddyfile` and appends a new block for `k3s.example.com` without touching existing sites.
+If another dashboard (such as `headnode` or `infra-node`) already uses Caddy on the same VPS, `start.sh caddy` backs up `/etc/caddy/Caddyfile` and appends a new block for `k3s.example.com` without touching existing sites.
 
 ### Manual install (without Go on the VPS)
 
 Build on your computer and copy the single binary over:
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/cplane-manager ./cmd/server
-scp bin/cplane-manager root@<vps>:/tmp/cplane-manager
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o bin/orchestra-node ./cmd/orchestra-node
+scp bin/orchestra-node root@<vps>:/tmp/orchestra-node
 ```
 
 On the VPS:
 
 ```sh
-chmod +x /tmp/cplane-manager
-sudo /tmp/cplane-manager -service install -addr 127.0.0.1:8085
-sudo /usr/local/bin/cplane-manager user create --admin admin
+chmod +x /tmp/orchestra-node
+sudo /tmp/orchestra-node -service install -addr 127.0.0.1:8085
+sudo /usr/local/bin/orchestra-node user create --admin admin
 ```
 
 Then copy `deploy/Caddyfile` into `/etc/caddy/Caddyfile` (replacing `k3s.example.com`) and run `sudo systemctl reload caddy`.
@@ -136,19 +136,19 @@ With `start.sh`:
 git pull && sudo sh start.sh
 ```
 
-Or with a pre-built binary, copy it to `/tmp/cplane-manager` and run `sudo /tmp/cplane-manager -service install -addr 127.0.0.1:8085`. The binary is replaced atomically and restarted; `/var/lib/cplane-manager` (`k3s-manager.db` and `known_hosts`) and k3s are untouched.
+Or with a pre-built binary, copy it to `/tmp/orchestra-node` and run `sudo /tmp/orchestra-node -service install -addr 127.0.0.1:8085`. The binary is replaced atomically and restarted; `/var/lib/orchestra-node` (`orchestra-node.db` and `known_hosts`) and k3s are untouched. (Upgrading from `cplane-manager` stops the legacy service and migrates `/var/lib/cplane-manager/k3s-manager.db` automatically.)
 
 ## Removing
 
 ```sh
-sudo /usr/local/bin/cplane-manager -service uninstall
+sudo /usr/local/bin/orchestra-node -service uninstall
 ```
 
-This stops and removes `/etc/systemd/system/cplane-manager.service`, leaving `/usr/local/bin/cplane-manager`, `/var/lib/cplane-manager`, Caddy and k3s in place until you decide to remove them.
+This stops and removes `/etc/systemd/system/orchestra-node.service`, leaving `/usr/local/bin/orchestra-node`, `/var/lib/orchestra-node`, Caddy and k3s in place until you decide to remove them.
 
 ## Checklist
 
-- [ ] `systemctl status cplane-manager` is `active (running)`.
+- [ ] `systemctl status orchestra-node` is `active (running)`.
 - [ ] `ss -ltn | grep 8085` shows `127.0.0.1:8085` only; `http://<vps-ip>:8085` does not answer from outside.
 - [ ] `https://k3s.example.com` shows the login page; unauthenticated `curl -i https://k3s.example.com/api/status` returns `401`.
 - [ ] Logging in works, and failed logins slow down per visitor IP (not Caddy's `127.0.0.1`).
@@ -158,8 +158,8 @@ This stops and removes `/etc/systemd/system/cplane-manager.service`, leaving `/u
 
 ## If something does not work
 
-- **k3s install fails with a read-only `/proc/sys` or `sysctl` error:** `cplane-manager.service` sets `ProtectKernelTunables=true`. If `get.k3s.io` needs to write kernel tunables during install on your VPS, remove `ProtectKernelTunables=true` from `/etc/systemd/system/cplane-manager.service`, run `sudo systemctl daemon-reload && sudo systemctl restart cplane-manager`, and retry the install.
+- **k3s install fails with a read-only `/proc/sys` or `sysctl` error:** `orchestra-node.service` sets `ProtectKernelTunables=true`. If `get.k3s.io` needs to write kernel tunables during install on your VPS, remove `ProtectKernelTunables=true` from `/etc/systemd/system/orchestra-node.service`, run `sudo systemctl daemon-reload && sudo systemctl restart orchestra-node`, and retry the install.
 - **Login succeeds but immediately returns to the login form:** the session cookie is always `Secure`, so plain `http://` (except `127.0.0.1` / `localhost`) drops it. Open the `https://` URL.
 - **Caddy cannot obtain a certificate:** verify the DNS record points at the VPS and ports `80/tcp` and `443/tcp` are open (and Traefik is not running on 80/443).
 - **`kubectl` from your laptop says certificate is not valid for `<domain>`:** ensure the domain is in `tls-san` in `/etc/rancher/k3s/config.yaml` and restart `k3s`.
-- **Forgot password:** run `sudo cplane-manager user passwd <name>` on the VPS; it updates the hash and signs out existing sessions immediately.
+- **Forgot password:** run `sudo orchestra-node user passwd <name>` on the VPS; it updates the hash and signs out existing sessions immediately.

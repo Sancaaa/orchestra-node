@@ -14,7 +14,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 // dummyHash is a valid bcrypt hash of a password nobody has, made on first use.

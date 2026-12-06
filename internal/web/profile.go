@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 // A person's own account: ActionSelf, so every role may use it.

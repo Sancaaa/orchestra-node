@@ -115,6 +115,8 @@ svg {
 .nav a:hover { background: var(--bg-active); text-decoration: none; }
 .nav a.active { background: var(--bg-active); font-weight: 500; }
 .nav svg { color: var(--text-muted); }
+.nav a[target="_blank"] { color: var(--text-muted); }
+.nav-logo { width: 16px; height: 16px; flex: none; }
 .nav-label {
   padding: 16px 10px 4px;
   font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
@@ -367,9 +369,31 @@ textarea.input { height: auto; padding: 8px 12px; font-family: var(--mono); font
 }
 /* kit:end small */
 
+/* ------------------------------------------------- collapsible nav & settings */
+
+.nav-group { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+.nav-group-toggle {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 100%; padding: 6px 10px 4px;
+  border: 0; border-radius: var(--radius); background: none;
+  font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--text-muted); cursor: pointer; text-align: left;
+}
+.nav-group-toggle:hover { background: var(--bg-active); color: var(--text); }
+.nav-group-toggle svg { width: 14px; height: 14px; transition: transform 0.15s ease; }
+.nav-group.open .nav-group-toggle svg { transform: rotate(90deg); }
+.nav-group-items { display: flex; flex-direction: column; gap: 2px; }
+.nav-group:not(.open) .nav-group-items { display: none; }
+@media (max-width: 1024px) {
+  .nav-group, .nav-group-items, .nav-group:not(.open) .nav-group-items { display: contents; }
+  .nav-group-toggle { display: none; }
+}
+
+.settings-form { max-width: 560px; }
+
 /* ------------------------------------------------- show-command mode (OD-02) */
 
-/* Every command block has the class "cmd"; the Commands switch in the sidebar
+/* Every command block has the class "cmd"; the Show commands toggle in Settings
    hides them all at once. */
 body.hide-commands .cmd { display: none !important; }
 .cmd { margin: 12px 0; }

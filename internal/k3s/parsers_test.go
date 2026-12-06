@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"k3s-manager/internal/k3s/kubetest"
+	"orchestra-node/internal/k3s/kubetest"
 )
 
 const (

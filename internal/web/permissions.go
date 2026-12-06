@@ -1,6 +1,6 @@
 package web
 
-import "k3s-manager/internal/store"
+import "orchestra-node/internal/store"
 
 // Action names a capability required by a route. can() is the single place that
 // maps roles to actions; the UI only hides buttons for politeness.

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 // meLinks asks /api/me for the links the page would show.

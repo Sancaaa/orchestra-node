@@ -1,5 +1,5 @@
-// Package store owns the data directory and SQLite database (k3s-manager.db)
-// holding users, sessions, and History (OD-21, OD-40).
+// Package store owns the data directory and SQLite database (orchestra-node.db)
+// holding users, sessions, and History (OD-21, OD-40, OD-48).
 package store
 
 import (
@@ -16,7 +16,10 @@ import (
 	_ "modernc.org/sqlite" // pure Go SQLite driver (OD-21)
 )
 
-const DBFile = "k3s-manager.db"
+const (
+	DBFile       = "orchestra-node.db"
+	legacyDBFile = "k3s-manager.db"
+)
 
 var migrations = []string{
 	// 1: accounts with 3-tier global RBAC (viewer < operator < admin).
@@ -95,6 +98,10 @@ var migrations = []string{
 			ELSE '' END, char(10)),
 		a.ip
 	FROM audit_log a ORDER BY a.id;`,
+
+	// 7 (K8, OD-48): audit_log was copied into history in migration 6 and is
+	// now read by nothing.
+	`DROP TABLE IF EXISTS audit_log;`,
 }
 
 // PrepareDir ensures the data directory exists with mode 0700. An existing
@@ -119,9 +126,14 @@ func PrepareDir(dir string) (warning string, err error) {
 	return "", nil
 }
 
-// OpenDB opens k3s-manager.db with WAL, busy_timeout(5000), foreign_keys(1),
+// OpenDB opens orchestra-node.db with WAL, busy_timeout(5000), foreign_keys(1),
 // SetMaxOpenConns(1), mode 0600 on Unix, and applies any pending migrations.
+// If a legacy k3s-manager.db exists next to a missing orchestra-node.db, it is
+// renamed before opening.
 func OpenDB(path string) (*sql.DB, error) {
+	if err := migrateLegacyDB(path); err != nil {
+		return nil, err
+	}
 	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -137,6 +149,32 @@ func OpenDB(path string) (*sql.DB, error) {
 		_ = os.Chmod(path, 0o600)
 	}
 	return db, nil
+}
+
+func migrateLegacyDB(path string) error {
+	if filepath.Base(path) != DBFile {
+		return nil
+	}
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("check database %s: %w", path, err)
+	}
+	legacy := filepath.Join(filepath.Dir(path), legacyDBFile)
+	if _, err := os.Stat(legacy); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("check legacy database %s: %w", legacy, err)
+	}
+	if err := os.Rename(legacy, path); err != nil {
+		return fmt.Errorf("rename legacy database %s to %s: %w", legacy, path, err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(legacy + suffix); err == nil {
+			_ = os.Rename(legacy+suffix, path+suffix)
+		}
+	}
+	return nil
 }
 
 func migrate(db *sql.DB) error {

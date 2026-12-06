@@ -53,7 +53,7 @@ func ensureBinary(t *testing.T) string {
 			name = "kubectl.exe"
 		}
 		outPath := filepath.Join(dir, name)
-		cmd := exec.Command("go", "build", "-o", outPath, "k3s-manager/internal/k3s/kubetest/cmd")
+		cmd := exec.Command("go", "build", "-o", outPath, "orchestra-node/internal/k3s/kubetest/cmd")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			buildErr = &exec.Error{Name: string(out), Err: err}
 			return

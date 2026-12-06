@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 // confirmPassword re-checks the logged-in user's password before sensitive

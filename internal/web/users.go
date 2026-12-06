@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 // The Users page. Every handler here is behind ActionManageUsers, so only an

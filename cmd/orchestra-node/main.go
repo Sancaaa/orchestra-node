@@ -16,11 +16,11 @@ import (
 	"syscall"
 	"time"
 
-	"k3s-manager/internal/k3s"
-	"k3s-manager/internal/service"
-	"k3s-manager/internal/store"
-	"k3s-manager/internal/web"
-	webassets "k3s-manager/web"
+	"orchestra-node/internal/k3s"
+	"orchestra-node/internal/service"
+	"orchestra-node/internal/store"
+	"orchestra-node/internal/web"
+	webassets "orchestra-node/web"
 )
 
 // Version is printed by -version and in the log at start. A build can stamp it
@@ -28,15 +28,15 @@ import (
 var Version = "dev"
 
 const (
-	// 127.0.0.1:8085 avoids colliding with headnode (:8080) and infra-manager (:8095) (OD-21).
+	// 127.0.0.1:8085 avoids colliding with headnode (:8080) and infra-node (:8095) (OD-21).
 	defaultAddr    = "127.0.0.1:8085"
-	defaultDataDir = "/var/lib/cplane-manager"
+	defaultDataDir = "/var/lib/orchestra-node"
 )
 
 func main() {
 	serviceAction := flag.String("service", "", "manage the systemd service: install, uninstall, start, stop, restart, status")
 	addr := flag.String("addr", defaultAddr, "address to listen on, as host:port")
-	dataDir := flag.String("data", defaultDataDir, "folder for k3s-manager.db (mode 0700)")
+	dataDir := flag.String("data", defaultDataDir, "folder for orchestra-node.db (mode 0700)")
 	version := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -49,7 +49,7 @@ func main() {
 		switch strings.ToLower(flag.Arg(0)) {
 		case "user":
 			if err := userCommand(flag.Args()[1:], *dataDir); err != nil {
-				fmt.Fprintf(os.Stderr, "cplane-manager: %v\n", err)
+				fmt.Fprintf(os.Stderr, "orchestra-node: %v\n", err)
 				os.Exit(1)
 			}
 			return
@@ -104,7 +104,7 @@ func serve(addr, listenHost, dataDir string) error {
 	}
 
 	if n, err := store.CountUsers(db); err == nil && n == 0 {
-		slog.Warn("no users yet; create the first admin", "cmd", fmt.Sprintf("cplane-manager user create --admin -data %s <name>", dataDir))
+		slog.Warn("no users yet; create the first admin", "cmd", fmt.Sprintf("orchestra-node user create --admin -data %s <name>", dataDir))
 	}
 
 	mgr := k3s.NewManager(dataDir)
@@ -132,7 +132,7 @@ func serve(addr, listenHost, dataDir string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	slog.Info("k3s manager listening", "version", Version, "addr", "http://"+addr, "data", dataDir)
+	slog.Info("orchestra-node listening", "version", Version, "addr", "http://"+addr, "data", dataDir)
 	if !isLoopbackHost(listenHost) {
 		slog.Warn("listening on non-loopback address; put Caddy with HTTPS in front on a public server", "addr", addr)
 	}

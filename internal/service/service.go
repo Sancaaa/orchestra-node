@@ -1,7 +1,9 @@
 package service
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,17 +12,26 @@ import (
 )
 
 // The dashboard runs as its own systemd unit, never inside k3s's. The k3s
-// uninstall and killall scripts kill every process with "k3s" in its name, which
-// is why the unit and the program are called cplane-manager: the dashboard has
-// to survive the very uninstall it starts.
+// uninstall and killall scripts kill every process with "k3s" in its name;
+// orchestra-node contains no "k3s" substring so it survives k3s uninstalls.
 const (
-	ServiceName       = "cplane-manager"
-	ServiceFile       = "/etc/systemd/system/cplane-manager.service"
-	DestBinary        = "/usr/local/bin/cplane-manager"
-	LegacyServiceName = "k3s-manager"
-	LegacyServiceFile = "/etc/systemd/system/k3s-manager.service"
-	LegacyBinary      = "/usr/local/bin/k3s-manager"
+	ServiceName   = "orchestra-node"
+	ServiceFile   = "/etc/systemd/system/orchestra-node.service"
+	DestBinary    = "/usr/local/bin/orchestra-node"
+	DefaultData   = "/var/lib/orchestra-node"
+	legacyDataDir = "/var/lib/cplane-manager"
 )
+
+type legacyService struct {
+	name     string
+	unitFile string
+	binary   string
+}
+
+var legacyServices = []legacyService{
+	{name: "cplane-manager", unitFile: "/etc/systemd/system/cplane-manager.service", binary: "/usr/local/bin/cplane-manager"},
+	{name: "k3s-manager", unitFile: "/etc/systemd/system/k3s-manager.service", binary: "/usr/local/bin/k3s-manager"},
+}
 
 // HandleAction runs one of: install, uninstall, start, stop, restart, status.
 func HandleAction(action, addr, dataDir string) error {
@@ -53,14 +64,24 @@ func installService(addr, dataDir string) error {
 		return fmt.Errorf("cannot resolve the path of this program: %w", err)
 	}
 
-	// An older version of the dashboard was called k3s-manager. Remove it, or both
-	// would fight for the same port.
-	if _, err := os.Stat(LegacyServiceFile); err == nil {
-		fmt.Println(">>> Removing the old k3s-manager service")
-		_ = runCmd("systemctl", "stop", LegacyServiceName)
-		_ = runCmd("systemctl", "disable", LegacyServiceName)
-		_ = os.Remove(LegacyServiceFile)
-		_ = os.Remove(LegacyBinary)
+	// Stop and remove legacy services first so no old process holds the database open
+	// or fights for the same port.
+	for _, legacy := range legacyServices {
+		if _, err := os.Stat(legacy.unitFile); err == nil {
+			fmt.Printf(">>> Removing the old %s service\n", legacy.name)
+			_ = runCmd("systemctl", "stop", legacy.name)
+			_ = runCmd("systemctl", "disable", legacy.name)
+			_ = os.Remove(legacy.unitFile)
+			_ = os.Remove(legacy.binary)
+		}
+	}
+
+	if dataDir == DefaultData {
+		if migrated, err := migrateLegacyDataDir(dataDir, legacyDataDir); err != nil {
+			return fmt.Errorf("migrate legacy data directory %s: %w", legacyDataDir, err)
+		} else if migrated {
+			fmt.Printf(">>> Migrated %s to %s\n", legacyDataDir, dataDir)
+		}
 	}
 
 	target := current
@@ -86,7 +107,7 @@ func installService(addr, dataDir string) error {
 	// Runs as root because it runs systemctl on k3s, writes /etc/rancher/k3s,
 	// and runs the k3s installer; only hardening that does not break those is set.
 	unit := fmt.Sprintf(`[Unit]
-Description=K3s Manager (web dashboard for a k3s cluster)
+Description=orchestra-node (web dashboard for a k3s cluster)
 After=network.target
 
 [Service]
@@ -120,7 +141,7 @@ WantedBy=multi-user.target
 	_ = runCmd("systemctl", "restart", ServiceName)
 
 	fmt.Println()
-	fmt.Println("K3s Manager is installed as a service.")
+	fmt.Println("orchestra-node is installed as a service.")
 	fmt.Printf("  listening : http://%s\n", addr)
 	fmt.Printf("  data      : %s\n", dataDir)
 	fmt.Printf("  status    : systemctl status %s\n", ServiceName)
@@ -128,6 +149,38 @@ WantedBy=multi-user.target
 	fmt.Printf("  new addr  : %s -service install -addr 127.0.0.1:<PORT>\n", target)
 	fmt.Printf("  remove    : %s -service uninstall\n", target)
 	return nil
+}
+
+// migrateLegacyDataDir moves an existing legacy data folder (e.g. /var/lib/cplane-manager)
+// to dataDir when dataDir does not exist yet (or is an empty directory).
+func migrateLegacyDataDir(dataDir, legacyDir string) (bool, error) {
+	legacyInfo, err := os.Stat(legacyDir)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && !legacyInfo.IsDir()) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	if _, err := os.Stat(dataDir); err == nil {
+		entries, err := os.ReadDir(dataDir)
+		if err != nil {
+			return false, err
+		}
+		if len(entries) > 0 {
+			return false, nil
+		}
+		if err := os.Remove(dataDir); err != nil {
+			return false, err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+
+	if err := os.Rename(legacyDir, dataDir); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func uninstallService() error {

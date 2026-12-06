@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"k3s-manager/internal/store"
+	"orchestra-node/internal/store"
 )
 
 func TestUserCommandTOTPReset(t *testing.T) {

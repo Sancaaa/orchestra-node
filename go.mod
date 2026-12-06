@@ -1,4 +1,4 @@
-module k3s-manager
+module orchestra-node
 
 go 1.27.4
 
