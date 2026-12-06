@@ -82,6 +82,10 @@ func kubectlLine(args []string) string {
 			i++
 			continue
 		}
+		if args[i] == "--kubeconfig" && i+1 < len(args) {
+			i++
+			continue
+		}
 		if args[i] == "--no-headers" {
 			continue
 		}
@@ -90,21 +94,47 @@ func kubectlLine(args []string) string {
 	return commandLine("kubectl", shown)
 }
 
+func (m *Manager) kubeTarget() (kcPath, ctxName string) {
+	if m == nil {
+		return "", ""
+	}
+	m.ctxMu.RLock()
+	defer m.ctxMu.RUnlock()
+	return m.activeKCPath, m.activeContext
+}
+
+func (m *Manager) kubeArgs(args []string) []string {
+	kcPath, ctxName := m.kubeTarget()
+	if kcPath == "" {
+		return args
+	}
+	prefix := []string{"--kubeconfig", kcPath}
+	if ctxName != "" {
+		prefix = append(prefix, "--context", ctxName)
+	}
+	out := make([]string, 0, len(prefix)+len(args))
+	out = append(out, prefix...)
+	out = append(out, args...)
+	return out
+}
+
 // kubectlCommand finds kubectl, or `k3s kubectl` when only k3s is installed
 // (the k3s installer links kubectl to k3s, but a hand-made install may not).
 // It points KUBECONFIG at the file k3s writes: a stand-alone kubectl would
 // otherwise look in ~/.kube/config and find nothing.
-func kubectlCommand(ctx context.Context, args ...string) *exec.Cmd {
+func (m *Manager) kubectlCommand(ctx context.Context, args ...string) *exec.Cmd {
+	fullArgs := m.kubeArgs(args)
 	var cmd *exec.Cmd
 	if path, err := exec.LookPath("kubectl"); err == nil {
-		cmd = exec.CommandContext(ctx, path, args...)
+		cmd = exec.CommandContext(ctx, path, fullArgs...)
 	} else if path, err := exec.LookPath("k3s"); err == nil {
-		cmd = exec.CommandContext(ctx, path, append([]string{"kubectl"}, args...)...)
+		cmd = exec.CommandContext(ctx, path, append([]string{"kubectl"}, fullArgs...)...)
 	} else {
-		cmd = exec.CommandContext(ctx, "kubectl", args...) // fails with ErrNotFound, reported by the caller
+		cmd = exec.CommandContext(ctx, "kubectl", fullArgs...) // fails with ErrNotFound, reported by the caller
 	}
 	cmd.Env = os.Environ()
-	if os.Getenv("KUBECONFIG") == "" {
+	kcPath, _ := m.kubeTarget()
+	if kcPath == "" && os.Getenv("KUBECONFIG") == "" {
 		if _, err := os.Stat(kubeconfigPath); err == nil {
 			cmd.Env = append(cmd.Env, "KUBECONFIG="+kubeconfigPath)
 		}
@@ -117,7 +147,13 @@ func kubectlCommand(ctx context.Context, args ...string) *exec.Cmd {
 // dashboard is what listens there (its default port), kubectl gets a 404 page and
 // prints "the server could not find the requested resource". Saying plainly that
 // there is no cluster is much clearer.
-func checkKubeconfig() error {
+func (m *Manager) checkKubeconfig() error {
+	if kcPath, _ := m.kubeTarget(); kcPath != "" {
+		if _, err := os.Stat(kcPath); err == nil {
+			return nil
+		}
+		return fmt.Errorf("active remote kubeconfig %s is missing", kcPath)
+	}
 	if os.Getenv("KUBECONFIG") != "" {
 		return nil
 	}
@@ -150,11 +186,11 @@ func cleanError(text string) string {
 	return strings.Join(keep, "\n")
 }
 
-func kubectlRunCode(cmds *Commands, timeout time.Duration, stdin string, args ...string) (stdoutText, stderrText string, exitCode int, err error) {
-	if err := checkKubeconfig(); err != nil {
+func (m *Manager) kubectlRunCode(cmds *Commands, timeout time.Duration, stdin string, args ...string) (stdoutText, stderrText string, exitCode int, err error) {
+	if err := m.checkKubeconfig(); err != nil {
 		return "", "", 0, err
 	}
-	line := kubectlLine(args)
+	line := kubectlLine(m.kubeArgs(args))
 	if stdin != "" {
 		line += " < manifest.yaml" // the manifest came on stdin, as from a file
 	}
@@ -163,7 +199,7 @@ func kubectlRunCode(cmds *Commands, timeout time.Duration, stdin string, args ..
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	cmd := kubectlCommand(ctx, args...)
+	cmd := m.kubectlCommand(ctx, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -190,8 +226,8 @@ func kubectlRunCode(cmds *Commands, timeout time.Duration, stdin string, args ..
 // kubectlRun runs kubectl and returns what it printed. On failure the error is
 // kubectl's own message, which is already the most useful thing to show. The
 // command is recorded before it runs, so a command that failed is shown too.
-func kubectlRun(cmds *Commands, timeout time.Duration, stdin string, args ...string) (string, error) {
-	stdout, stderr, code, err := kubectlRunCode(cmds, timeout, stdin, args...)
+func (m *Manager) kubectlRun(cmds *Commands, timeout time.Duration, stdin string, args ...string) (string, error) {
+	stdout, stderr, code, err := m.kubectlRunCode(cmds, timeout, stdin, args...)
 	if err != nil {
 		return stdout, err
 	}
@@ -208,13 +244,13 @@ func kubectlRun(cmds *Commands, timeout time.Duration, stdin string, args ...str
 	return strings.TrimSpace(stdout), nil
 }
 
-func kubectl(cmds *Commands, args ...string) (string, error) {
-	return kubectlRun(cmds, defaultTimeout, "", args...)
+func (m *Manager) kubectl(cmds *Commands, args ...string) (string, error) {
+	return m.kubectlRun(cmds, defaultTimeout, "", args...)
 }
 
 // kubectlJSON runs `kubectl <args> -o json` and decodes the answer into out.
-func kubectlJSON(cmds *Commands, out any, args ...string) error {
-	text, err := kubectl(cmds, append(args, "-o", "json")...)
+func (m *Manager) kubectlJSON(cmds *Commands, out any, args ...string) error {
+	text, err := m.kubectl(cmds, append(args, "-o", "json")...)
 	if err != nil {
 		return err
 	}
@@ -245,15 +281,15 @@ func (b *limitedBuffer) String() string { return b.buf.String() }
 // and the exit code. It is for `kubectl exec`: a command that fails inside the pod
 // (an nslookup that finds nothing) is an answer to show, not an error of the
 // dashboard. err is set only when kubectl itself could not run.
-func kubectlCombined(cmds *Commands, timeout time.Duration, args ...string) (string, int, error) {
-	if err := checkKubeconfig(); err != nil {
+func (m *Manager) kubectlCombined(cmds *Commands, timeout time.Duration, args ...string) (string, int, error) {
+	if err := m.checkKubeconfig(); err != nil {
 		return "", 0, err
 	}
-	cmds.add(kubectlLine(args))
+	cmds.add(kubectlLine(m.kubeArgs(args)))
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := kubectlCommand(ctx, args...)
+	cmd := m.kubectlCommand(ctx, args...)
 	out := &limitedBuffer{limit: maxExecOutput + 1}
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -276,18 +312,18 @@ func kubectlCombined(cmds *Commands, timeout time.Duration, args ...string) (str
 // kubectlStream runs kubectl with a bounded timeout and sends its output to w as
 // it comes. It is for commands that take a while, like drain. It writes the
 // command first, as "$ kubectl ...", so the log reads like a terminal session.
-func kubectlStream(w io.Writer, args ...string) error {
+func (m *Manager) kubectlStream(w io.Writer, args ...string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), streamTimeout)
 	defer cancel()
-	return kubectlStreamCtx(ctx, w, args...)
+	return m.kubectlStreamCtx(ctx, w, args...)
 }
 
-func kubectlStreamCtx(ctx context.Context, w io.Writer, args ...string) error {
-	if err := checkKubeconfig(); err != nil {
+func (m *Manager) kubectlStreamCtx(ctx context.Context, w io.Writer, args ...string) error {
+	if err := m.checkKubeconfig(); err != nil {
 		return err
 	}
-	fmt.Fprintln(w, "$ "+kubectlLine(args))
-	cmd := kubectlCommand(ctx, args...)
+	fmt.Fprintln(w, "$ "+kubectlLine(m.kubeArgs(args)))
+	cmd := m.kubectlCommand(ctx, args...)
 	// The same writer for both: os/exec then uses one pipe, so lines of the two
 	// streams never get mixed in the middle.
 	cmd.Stdout = w

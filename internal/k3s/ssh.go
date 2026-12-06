@@ -41,6 +41,9 @@ func (m *Manager) CheckSSHReachable(ip string, port int) (bool, error) {
 // JoinOverSSH logs in to the worker and runs the join script there, so nobody has
 // to open a terminal on the worker.
 func (m *Manager) JoinOverSSH(opts SSHJoinOptions, w io.Writer) error {
+	if err := m.requireLocal(); err != nil {
+		return err
+	}
 	script, err := m.WorkerScript(opts.WorkerScriptOptions)
 	if err != nil {
 		return err

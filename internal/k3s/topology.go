@@ -82,7 +82,7 @@ func (m *Manager) Topology(cmds *Commands, namespace string) (Topology, error) {
 		Items []json.RawMessage `json:"items"`
 	}
 	args := append([]string{"get", "ingresses,services,endpoints,deployments,statefulsets,daemonsets,pods,pvc"}, nsArgs...)
-	if err := kubectlJSON(cmds, &list, args...); err != nil {
+	if err := m.kubectlJSON(cmds, &list, args...); err != nil {
 		return out, err
 	}
 

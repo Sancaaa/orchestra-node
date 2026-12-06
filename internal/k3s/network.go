@@ -39,7 +39,7 @@ func (m *Manager) Services(cmds *Commands, namespace string) ([]Service, error) 
 			} `json:"status"`
 		} `json:"items"`
 	}
-	if err := kubectlJSON(cmds, &list, append([]string{"get", "services"}, nsArgs...)...); err != nil {
+	if err := m.kubectlJSON(cmds, &list, append([]string{"get", "services"}, nsArgs...)...); err != nil {
 		return nil, err
 	}
 
@@ -109,7 +109,7 @@ func (m *Manager) Ingresses(cmds *Commands, namespace string) ([]Ingress, error)
 			} `json:"status"`
 		} `json:"items"`
 	}
-	if err := kubectlJSON(cmds, &list, append([]string{"get", "ingresses"}, nsArgs...)...); err != nil {
+	if err := m.kubectlJSON(cmds, &list, append([]string{"get", "ingresses"}, nsArgs...)...); err != nil {
 		return nil, err
 	}
 

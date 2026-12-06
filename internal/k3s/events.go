@@ -76,7 +76,7 @@ func (m *Manager) Events(cmds *Commands, namespace string, limit int) ([]Event, 
 	var list struct {
 		Items []eventItemJSON `json:"items"`
 	}
-	if err := kubectlJSON(cmds, &list, append([]string{"get", "events"}, nsArgs...)...); err != nil {
+	if err := m.kubectlJSON(cmds, &list, append([]string{"get", "events"}, nsArgs...)...); err != nil {
 		return nil, err
 	}
 	return parseAndLimitEvents(list.Items, limit), nil

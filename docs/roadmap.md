@@ -183,12 +183,12 @@ The idea: remove the friction of manual terminal checks for pod debugging and vi
 ## K11 — Cluster operations: Helm Releases, `etcd-snapshot` & Multi-Context `kubeconfig` (OD-48)
 The idea: complete real-world k3s cluster operations while staying strictly within the Kubernetes domain.
 
-- [ ] **Helm releases viewer & safe upgrades:**
+- [x] **Helm releases viewer & safe upgrades:**
   - Read-only listing of Helm releases (`helm list -A -o json`) with status, chart/app version, and values/manifest inspection; optional upgrade/rollback when `helm` binary is present (graceful degradation if `helm` is not installed).
-- [ ] **Cluster backups (`k3s etcd-snapshot`):**
+- [x] **Cluster backups (`k3s etcd-snapshot`):**
   - List, create, and manage `k3s etcd-snapshot` snapshots from the **Cluster** page (for HA/embedded-etcd or supported k3s setups, with clear capability notice on SQLite single-node installs).
-- [ ] **Multi-context / Remote `kubeconfig` switcher (optional):**
-  - Allow managing additional Kubernetes clusters via explicit `kubeconfig` contexts (`--kubeconfig` / `--context`, encrypted/stored with `0600` in `<data>`) so `orchestra-node` can inspect/operate remote clusters without requiring local `systemctl`.
+- [x] **Multi-context / Remote `kubeconfig` switcher:**
+  - Allow managing additional Kubernetes clusters via explicit `kubeconfig` contexts (`--kubeconfig` / `--context`, stored with `0600` in `<data>/contexts/`) so `orchestra-node` can inspect/operate remote clusters without requiring local `systemctl`.
 
 **Done when:** Helm releases (when `helm` is installed) and `etcd-snapshot` actions work end-to-end with `History` auditing, and remote `kubeconfig` contexts degrade `Cluster` systemd controls cleanly to read-only/remote mode.
 

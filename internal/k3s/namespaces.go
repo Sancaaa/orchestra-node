@@ -31,7 +31,7 @@ func (m *Manager) Namespaces(cmds *Commands) ([]Namespace, error) {
 	var list struct {
 		Items []namespaceItemJSON `json:"items"`
 	}
-	if err := kubectlJSON(cmds, &list, "get", "namespaces"); err != nil {
+	if err := m.kubectlJSON(cmds, &list, "get", "namespaces"); err != nil {
 		return nil, err
 	}
 	namespaces := make([]Namespace, 0, len(list.Items))
@@ -45,7 +45,7 @@ func (m *Manager) CreateNamespace(cmds *Commands, name string) (string, error) {
 	if !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "create", "namespace", name)
+	return m.kubectl(cmds, "create", "namespace", name)
 }
 
 // DeleteNamespace deletes the namespace and everything inside it.
@@ -56,5 +56,5 @@ func (m *Manager) DeleteNamespace(cmds *Commands, name string) (string, error) {
 	if systemNamespaces[name] {
 		return "", errors.New("this is a system namespace and cannot be deleted")
 	}
-	return kubectl(cmds, "delete", "namespace", name, "--wait=false")
+	return m.kubectl(cmds, "delete", "namespace", name, "--wait=false")
 }

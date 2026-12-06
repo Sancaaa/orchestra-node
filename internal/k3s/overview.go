@@ -18,14 +18,14 @@ func (m *Manager) Overview(cmds *Commands) (Overview, error) {
 	}
 	// If k3s is installed and stopped, or not installed and no external KUBECONFIG
 	// is set, return status immediately without spawning kubectl subprocesses.
-	if (status.Installed && !status.Running) || (!status.Installed && checkKubeconfig() != nil) {
+	if !status.Remote && ((status.Installed && !status.Running) || (!status.Installed && m.checkKubeconfig() != nil)) {
 		return out, nil
 	}
 
 	var list struct {
 		Items []json.RawMessage `json:"items"`
 	}
-	if err := kubectlJSON(cmds, &list, "get", "nodes,pods,deployments,statefulsets,daemonsets,namespaces,events", "-A"); err != nil {
+	if err := m.kubectlJSON(cmds, &list, "get", "nodes,pods,deployments,statefulsets,daemonsets,namespaces,events", "-A"); err != nil {
 		return out, err
 	}
 
@@ -67,7 +67,7 @@ func (m *Manager) Overview(cmds *Commands) (Overview, error) {
 		}
 	}
 
-	usage := nodeUsage(cmds)
+	usage := m.nodeUsage(cmds)
 	for _, item := range rawNodes {
 		out.Nodes = append(out.Nodes, parseNodeItem(item, usage))
 	}

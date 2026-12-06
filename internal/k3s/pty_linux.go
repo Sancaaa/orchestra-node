@@ -95,7 +95,7 @@ func (m *Manager) StartPodShell(ctx context.Context, namespace, name, container 
 	if container != "" && !ValidName(container) {
 		return nil, errInvalidName
 	}
-	if err := checkKubeconfig(); err != nil {
+	if err := m.checkKubeconfig(); err != nil {
 		return nil, err
 	}
 
@@ -112,7 +112,7 @@ func (m *Manager) StartPodShell(ctx context.Context, namespace, name, container 
 	cols, rows = ClampTermSize(cols, rows)
 	_ = setWinsize(ptmx, cols, rows)
 
-	cmd := kubectlCommand(ctx, args...)
+	cmd := m.kubectlCommand(ctx, args...)
 	cmd.Env = append(cmd.Env, "TERM=xterm-256color")
 	cmd.Stdin = pts
 	cmd.Stdout = pts

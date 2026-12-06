@@ -297,3 +297,111 @@ func (s *Server) JoinOverSSH(w http.ResponseWriter, r *http.Request) {
 	}
 	s.stream(w, r, "joining a worker", func(out io.Writer) error { return s.mgr.JoinOverSSH(opts, out) })
 }
+
+// ------------------------------------------------------------- cluster contexts & etcd snapshots
+
+func (s *Server) Contexts(w http.ResponseWriter, r *http.Request) {
+	items, err := s.mgr.ListContexts()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	activeID := ""
+	activeName := ""
+	if active, ok := s.mgr.ActiveKubeContext(); ok {
+		activeID = active.ID
+		activeName = active.Name
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":       items,
+		"active_id":   activeID,
+		"active_name": activeName,
+		"remote":      s.mgr.IsRemote(),
+	})
+}
+
+func (s *Server) AddContext(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name       string `json:"name"`
+		Kubeconfig string `json:"kubeconfig"`
+		Context    string `json:"context"`
+	}
+	if !readBody(w, r, &req) {
+		return
+	}
+	ctx, err := s.mgr.AddContext(req.Name, req.Kubeconfig, req.Context)
+	if err != nil {
+		auditDetail(w, err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	auditDetail(w, "added remote kubeconfig context "+ctx.Name)
+	writeJSON(w, http.StatusOK, map[string]any{"context": ctx})
+}
+
+func (s *Server) SelectContext(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	if err := s.mgr.SelectContext(req.ID); err != nil {
+		auditDetail(w, err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	label := "local"
+	if active, ok := s.mgr.ActiveKubeContext(); ok {
+		label = active.Name
+	}
+	auditDetail(w, "switched cluster context to "+label)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active": label,
+		"remote": s.mgr.IsRemote(),
+	})
+}
+
+func (s *Server) DeleteContext(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.mgr.DeleteContext(id); err != nil {
+		auditDetail(w, err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	auditDetail(w, "deleted remote kubeconfig context "+id)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) EtcdSnapshots(w http.ResponseWriter, r *http.Request) {
+	var cmds k3s.Commands
+	res, err := s.mgr.EtcdSnapshots(&cmds)
+	body := map[string]any{
+		"supported": res.Supported,
+		"reason":    res.Reason,
+		"snapshots": res.Snapshots,
+		"commands":  commandsOf(cmds),
+	}
+	if err != nil {
+		body["error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+func (s *Server) CreateEtcdSnapshot(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	var cmds k3s.Commands
+	out, err := s.mgr.CreateEtcdSnapshot(&cmds, req.Name)
+	writeResult(w, out, cmds, err)
+}
+
+func (s *Server) DeleteEtcdSnapshot(w http.ResponseWriter, r *http.Request) {
+	var cmds k3s.Commands
+	out, err := s.mgr.DeleteEtcdSnapshot(&cmds, r.PathValue("name"))
+	writeResult(w, out, cmds, err)
+}

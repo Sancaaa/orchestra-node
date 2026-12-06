@@ -206,6 +206,9 @@ func updateConfig(change func(string) string) error {
 // Install writes config.yaml and runs the official installer to make this machine
 // a k3s server.
 func (m *Manager) Install(opts InstallOptions, w io.Writer) error {
+	if err := m.requireLocal(); err != nil {
+		return err
+	}
 	if err := opts.Validate(); err != nil {
 		return err
 	}
@@ -251,7 +254,7 @@ func (m *Manager) Install(opts InstallOptions, w io.Writer) error {
 
 	fmt.Fprintln(w, ">>> [4/4] Asking the cluster")
 	time.Sleep(3 * time.Second)
-	_ = kubectlStream(w, "cluster-info")
+	_ = m.kubectlStream(w, "cluster-info")
 
 	fmt.Fprintln(w, ">>> Done. The node needs a short moment to become Ready.")
 	return nil
@@ -288,6 +291,9 @@ func pinNodeIP(w io.Writer) error {
 // data and the config, replaces the binary and restarts the service. Running
 // pods are not stopped: they are containers, k3s only supervises them.
 func (m *Manager) Upgrade(version string, w io.Writer) error {
+	if err := m.requireLocal(); err != nil {
+		return err
+	}
 	if err := validateVersion(version); err != nil {
 		return err
 	}
@@ -312,6 +318,9 @@ func (m *Manager) Upgrade(version string, w io.Writer) error {
 // Uninstall removes k3s from this machine, with its data. It uses the script the
 // installer left; if that is gone it does the same steps by hand.
 func (m *Manager) Uninstall(w io.Writer) error {
+	if err := m.requireLocal(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(UninstallScript); err == nil {
 		fmt.Fprintln(w, ">>> [1/2] Running "+UninstallScript)
 		if err := run(w, UninstallScript); err != nil {
@@ -346,6 +355,9 @@ func restartK3s(w io.Writer) {
 // ports 80 and 443 on every node, which is what a Deployment with a hostPort of
 // 80 needs.
 func (m *Manager) SetTraefik(enable bool, w io.Writer) error {
+	if err := m.requireLocal(); err != nil {
+		return err
+	}
 	if enable {
 		fmt.Fprintln(w, ">>> [1/2] Removing 'traefik' from the disable list in "+ConfigFile)
 	} else {
@@ -369,7 +381,7 @@ func (m *Manager) SetTraefik(enable bool, w io.Writer) error {
 			{"-n", "kube-system", "delete", "helmcharts.helm.cattle.io", "traefik", "traefik-crd", "--ignore-not-found"},
 			{"-n", "kube-system", "delete", "deployment,daemonset,service", "-l", "app.kubernetes.io/name=traefik", "--ignore-not-found"},
 		} {
-			if err := kubectlStream(w, args...); err != nil {
+			if err := m.kubectlStream(w, args...); err != nil {
 				fmt.Fprintf(w, "warning: %v\n", err)
 			}
 		}
@@ -383,6 +395,9 @@ func (m *Manager) SetTraefik(enable bool, w io.Writer) error {
 // instead of 40. The pods on it are moved later, after their own toleration
 // seconds (see the Deploy page).
 func (m *Manager) SetFastNodeMonitor(enable bool, w io.Writer) error {
+	if err := m.requireLocal(); err != nil {
+		return err
+	}
 	owned := func(item string) bool {
 		return strings.HasPrefix(item, "node-monitor-grace-period") || strings.HasPrefix(item, "node-monitor-period")
 	}

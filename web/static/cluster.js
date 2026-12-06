@@ -1,31 +1,76 @@
 'use strict';
 
-// Cluster page: k3s service lifecycle, join token, kubeconfig download,
-// config.yaml viewer, and Traefik/fast-node-monitor toggles.
+// Cluster page: remote kubeconfig context switcher, k3s service lifecycle,
+// embedded etcd snapshots, join token, kubeconfig download, config.yaml viewer,
+// and Traefik/fast-node-monitor toggles.
 // Loaded after app.js via <script defer>.
 
 async function loadCluster() {
-  return fetchJSON('/api/status');
+  const [status, contexts, snapshots] = await Promise.all([
+    fetchJSON('/api/status'),
+    fetchJSON('/api/cluster/contexts'),
+    fetchJSON('/api/cluster/snapshots'),
+  ]);
+  return { status, contexts, snapshots };
 }
 
-function renderCluster(s) {
+function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let n = bytes;
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return (i === 0 ? String(n) : n.toFixed(1)) + ' ' + units[i];
+}
+
+function renderCluster(d) {
+  const s = d.status || {};
+  const ctxData = d.contexts || { items: [] };
+  const snapData = d.snapshots || { supported: false, snapshots: [] };
   const admin = isAdmin();
-  const actions = [];
-  if (admin && !s.installed) {
-    actions.push(iconButton('Install k3s', ICON_DOWNLOAD, 'btn btn-primary', () => installDialog(s)));
-  } else if (admin && s.running) {
-    actions.push(iconButton('Add worker node', ICON_PLUS, 'btn btn-primary', () => addWorkerDialog(s)));
-  }
-  const head = pageHead('Cluster', 'The k3s server on this machine: its service, its join token and its settings.', actions);
-  const hand = byHand([], ['systemctl status k3s', 'journalctl -u k3s -n 50 --no-pager', 'k3s --version',
-    'kubectl get nodes -o wide', 'kubectl get pods -A']);
-
-  if (!s.installed) {
-    return [head, hand, h('div', { class: 'empty' }, 'k3s is not installed on this machine yet.', h('div', { class: 'sub' }, admin ? 'Install it to make this machine the control plane of a new cluster.' : 'Ask an administrator to install k3s.'))];
-  }
-
   const small = (label, className, onClick) => button(label, 'btn btn-small ' + className, onClick);
   const row = (label, ...content) => [h('dt', {}, label), h('dd', {}, content)];
+
+  const actions = [];
+  if (admin && !s.remote) {
+    if (!s.installed) {
+      actions.push(iconButton('Install k3s', ICON_DOWNLOAD, 'btn btn-primary', () => installDialog(s)));
+    } else if (s.running) {
+      actions.push(iconButton('Add worker node', ICON_PLUS, 'btn btn-primary', () => addWorkerDialog(s)));
+    }
+  }
+  const head = pageHead('Cluster', 'Switch target cluster context, manage the local k3s control plane, and inspect etcd snapshots.', actions);
+  const hand = byHand(
+    [snapData],
+    ['systemctl status k3s', 'k3s --version', 'k3s etcd-snapshot ls', 'kubectl config get-contexts']);
+
+  const contextsSection = renderContextsSection(s, ctxData, admin, small, row);
+
+  if (s.remote) {
+    return [
+      head,
+      hand,
+      h('div', { class: 'notice' },
+        'Targeting remote cluster context "', s.active_context || 'remote', '" (', s.active_server || 'unknown server', '). Local control plane, worker join, and etcd snapshot controls are disabled until you switch back to Local cluster. ',
+        admin ? small('Switch to local', '', () => selectClusterContext('')) : null),
+      contextsSection,
+      h('h2', {}, 'This machine (local control plane)'),
+      h('p', { class: 'sub' }, 'Paused while targeting a remote context.'),
+    ];
+  }
+
+  if (!s.installed) {
+    return [
+      head,
+      hand,
+      contextsSection,
+      h('h2', {}, 'This machine'),
+      h('div', { class: 'empty' }, 'k3s is not installed on this machine yet.',
+        h('div', { class: 'sub' }, admin
+          ? 'Install k3s locally or add a remote kubeconfig context above.'
+          : 'Ask an administrator to install k3s or select a remote context.')),
+    ];
+  }
 
   const service = s.running
     ? row('Service', dot('ok'), 'Running',
@@ -37,6 +82,7 @@ function renderCluster(s) {
   return [
     head,
     hand,
+    contextsSection,
     h('h2', {}, 'This machine'),
     h('dl', { class: 'facts' },
       service,
@@ -45,6 +91,7 @@ function renderCluster(s) {
       admin ? row('Join token', small('Show…', '', tokenDialog)) : null,
       admin ? row('kubeconfig', small('Download…', '', () => kubeconfigDialog(s))) : null,
       row('config.yaml', small('View', '', configDialog))),
+    renderSnapshotsSection(snapData, admin, small),
     h('h2', {}, 'Settings'),
     h('dl', { class: 'facts' },
       row('Traefik ingress', dot(s.traefik_enabled ? 'ok' : 'off'), s.traefik_enabled ? 'On (uses ports 80 and 443)' : 'Off',
@@ -57,6 +104,138 @@ function renderCluster(s) {
       row('Uninstall k3s', h('span', { class: 'sub' }, 'Removes k3s and all of its data from this machine.'),
         small('Uninstall…', 'btn-danger-text', uninstallDialog))) : null,
   ].filter(Boolean);
+}
+
+function renderContextsSection(s, ctxData, admin, small, row) {
+  const items = ctxData.items || [];
+  const activeLabel = s.remote
+    ? h('span', {}, dot('ok'), 'Remote · ', h('strong', {}, s.active_context || 'context'), ' ', h('span', { class: 'sub mono' }, s.active_server || ''))
+    : h('span', {}, dot(s.installed ? 'ok' : 'warn'), 'Local k3s control plane');
+
+  const rows = [
+    h('tr', {},
+      h('td', {}, h('div', { class: 'name' }, 'Local cluster'), h('div', { class: 'sub' }, '/etc/rancher/k3s/k3s.yaml')),
+      h('td', { class: 'mono col-hide' }, 'localhost'),
+      h('td', {}, !s.remote ? tag('Active', 'tag-ok') : h('span', { class: 'sub' }, 'Standby')),
+      admin ? h('td', { class: 'col-act' }, s.remote ? small('Use', '', () => selectClusterContext('')) : null) : null),
+    ...items.map((c) => h('tr', {},
+      h('td', {}, h('div', { class: 'name' }, c.name), c.context ? h('div', { class: 'sub mono' }, c.context) : null),
+      h('td', { class: 'mono col-hide' }, c.server || '—'),
+      h('td', {}, c.active ? tag('Active', 'tag-ok') : h('span', { class: 'sub' }, 'Saved')),
+      admin ? h('td', { class: 'col-act' },
+        !c.active ? small('Use', '', () => selectClusterContext(c.id)) : null,
+        ' ',
+        small('Delete', 'btn-danger-text', () => deleteContextDialog(c))) : null)),
+  ];
+
+  return h('section', {},
+    sectionHead('Cluster contexts', 'Switch kubectl and Helm between the local control plane and saved remote kubeconfigs (mode 0600).',
+      admin ? small('Add kubeconfig…', 'btn-primary', addContextDialog) : null),
+    h('dl', { class: 'facts' }, row('Active target', activeLabel)),
+    h('table', {},
+      h('thead', {}, h('tr', {}, th('Name'), th('API server', 'col-hide'), th('Status'), admin ? th('Action', 'col-act') : null)),
+      h('tbody', {}, rows)));
+}
+
+function renderSnapshotsSection(snapData, admin, small) {
+  const snaps = snapData.snapshots || [];
+  return h('section', {},
+    sectionHead('etcd snapshots', 'Local backups managed via k3s etcd-snapshot.',
+      admin && snapData.supported ? small('Take snapshot…', 'btn-primary', createSnapshotDialog) : null),
+    snapData.error
+      ? listNotice(snapData)
+      : !snapData.supported
+        ? h('div', { class: 'notice' }, snapData.reason || 'etcd snapshots are not supported on this cluster.')
+        : snaps.length === 0
+          ? emptyText('No etcd snapshots found.')
+          : h('table', {},
+            h('thead', {}, h('tr', {}, th('Name'), th('Size', 'col-hide'), th('Node', 'col-hide'), th('Created', 'col-hide'), admin ? th('Action', 'col-act') : null)),
+            h('tbody', {}, snaps.map((sn) => h('tr', {},
+              h('td', {}, h('div', { class: 'name mono' }, sn.name), sn.location ? h('div', { class: 'sub mono' }, sn.location) : null),
+              h('td', { class: 'num col-hide' }, formatBytes(sn.size)),
+              h('td', { class: 'col-hide' }, sn.node || '—'),
+              h('td', { class: 'sub num col-hide' }, ageOf(sn.created)),
+              admin ? h('td', { class: 'col-act' }, small('Delete', 'btn-danger-text', () => deleteSnapshotDialog(sn))) : null)))));
+}
+
+async function selectClusterContext(id) {
+  const result = await api('POST', '/api/cluster/contexts/select', { id: id || 'local' });
+  if (!result.ok) {
+    messageDialog('Context switch failed', result.data.error);
+    return;
+  }
+  loadServerLine();
+  refreshNow();
+}
+
+function addContextDialog() {
+  const name = h('input', { class: 'input', placeholder: 'prod-eu (optional)', autocomplete: 'off' });
+  const ctxName = h('input', { class: 'input mono', placeholder: 'optional context override', autocomplete: 'off' });
+  const fileInput = h('input', { type: 'file', accept: '.yaml,.yml,.conf,.kubeconfig,text/plain' });
+  const kubeconfig = h('textarea', { class: 'input mono', rows: '8', placeholder: 'apiVersion: v1\nkind: Config\nclusters: ...', required: '' });
+
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    kubeconfig.value = await file.text();
+    if (!name.value.trim()) name.value = file.name.replace(/\.(ya?ml|conf|kubeconfig)$/i, '');
+  });
+
+  openDialog({
+    title: 'Add remote kubeconfig context',
+    wide: true,
+    body: [
+      h('p', {}, 'Stored on the control plane host with mode 0600 and never returned via the API. Client-side exec plugins are refused for security.'),
+      field('Display name', name),
+      field('Load from file (optional)', fileInput),
+      field('kubeconfig YAML / JSON', kubeconfig),
+      field('Context name (optional)', ctxName, 'Uses current-context from the kubeconfig when empty.'),
+    ],
+    submitLabel: 'Save context',
+    onSubmit: async () => {
+      const result = await api('POST', '/api/cluster/contexts', {
+        name: name.value.trim(),
+        kubeconfig: kubeconfig.value,
+        context: ctxName.value.trim(),
+      });
+      return result.ok ? null : result.data.error;
+    },
+  });
+}
+
+function deleteContextDialog(c) {
+  confirmDialog({
+    title: 'Delete context "' + c.name + '"?',
+    message: 'Removes the saved kubeconfig file from this server. If it is currently active, operations switch back to Local cluster.',
+    confirmLabel: 'Delete context',
+    onConfirm: () => api('DELETE', '/api/cluster/contexts/' + encodeURIComponent(c.id)),
+  });
+}
+
+function createSnapshotDialog() {
+  const name = h('input', { class: 'input mono', placeholder: 'manual-backup (optional)', autocomplete: 'off' });
+  openDialog({
+    title: 'Take etcd snapshot',
+    body: [
+      field('Snapshot name (optional)', name, 'k3s adds a timestamp automatically when empty.'),
+      previewBlock('etcd-snapshot-save', {}),
+    ],
+    submitLabel: 'Save snapshot',
+    onSubmit: async () => {
+      const result = await api('POST', '/api/cluster/snapshots', { name: name.value.trim() });
+      return result.ok ? resultNodes(result) : result.data.error;
+    },
+  });
+}
+
+function deleteSnapshotDialog(sn) {
+  confirmDialog({
+    title: 'Delete snapshot "' + sn.name + '"?',
+    message: 'Deletes the etcd snapshot from local cluster backup storage.',
+    confirmLabel: 'Delete snapshot',
+    preview: previewBlock('etcd-snapshot-delete', { name: sn.name }),
+    onConfirm: () => api('DELETE', '/api/cluster/snapshots/' + encodeURIComponent(sn.name)),
+  });
 }
 
 function browserDomain() {
@@ -98,7 +277,7 @@ function installDialog(s) {
       lxc.disabled = false;
       lxc.checked = !s.caddy_running;
       traefik.disabled = false;
-      traefik.checked = !!s.caddy_running;
+      traefik.checked = !s.caddy_running;
     }
   };
   publicServer.addEventListener('change', syncMode);
@@ -106,75 +285,66 @@ function installDialog(s) {
 
   openDialog({
     title: 'Install k3s',
+    wide: true,
     body: [
-      h('p', { class: 'sub' }, 'Makes this machine the control plane of a new cluster. It downloads the official installer, so it needs internet access.'),
+      h('p', {}, 'Downloads and installs the single-binary k3s server and enables it as a systemd service.'),
+      check(publicServer, 'Public server / cloud VPS (accessible over the internet, enables WireGuard + Traefik)'),
       caddyNote,
-      check(publicServer, 'Install for a public server (VPS behind Caddy)'),
-      field('Control plane address (node-ip)', ip, s.available_ips && s.available_ips.length > 1 ? 'This machine also has: ' + s.available_ips.join(', ') : 'The local interface IP on this machine (written to node-ip).'),
+      field('Control plane IP address', ip, 'The address workers and your laptop will connect to.'),
       extBox,
       domainBox,
+      field('k3s version', version),
+      check(lxc, 'Proxmox LXC container mode (enables KubeletInUserNamespace + /dev/kmsg symlink)'),
+      check(traefik, 'Install bundled Traefik ingress controller (uses ports 80 and 443)'),
       portsNote,
-      field('k3s version', version, 'Empty installs the newest stable version. v1.28 is known to run in a Proxmox container.'),
-      check(lxc, 'This machine is a Proxmox container'),
-      check(traefik, 'Do not install Traefik (keeps ports 80 and 443 free for Caddy)'),
-      livePreview('install', () => ({ version: version.value.trim() }), [version]),
+      previewBlock('install', { version: s.default_version || '' }),
     ].filter(Boolean),
-    submitLabel: 'Install',
+    submitLabel: 'Install k3s',
     onSubmit: async () => {
-      runTask('Install k3s', '/api/cluster/install', {
-        control_plane_ip: ip.value.trim(),
-        external_ip: publicServer.checked ? externalIP.value.trim() : '',
+      runTask('Installing k3s', '/api/cluster/install', {
         public_server: publicServer.checked,
-        domain: publicServer.checked ? domain.value.trim() : '',
+        control_plane_ip: ip.value.trim(),
+        external_ip: externalIP.value.trim(),
+        public_domain: domain.value.trim(),
         version: version.value.trim(),
         lxc: lxc.checked,
-        disable_traefik: traefik.checked,
+        install_traefik: traefik.checked,
       });
       return null;
     },
   });
 }
 
-function upgradeDialog(s) {
-  const version = h('input', { class: 'input mono', value: s.default_version || '', required: '', autocomplete: 'off' });
-  openDialog({
-    title: 'Upgrade k3s',
-    body: [
-      h('p', {}, 'Now: ' + (s.version || 'unknown')),
-      field('Upgrade to', version, 'For example v1.29.6+k3s1. Skip at most one minor version at a time.'),
-      livePreview('upgrade', () => ({ version: version.value.trim() || '<version>' }), [version]),
-      h('p', { class: 'sub' }, 'The k3s service restarts. Pods keep running, but the API does not answer for a minute. Upgrade the workers after this: run their join command again with the same version.'),
-    ],
-    submitLabel: 'Upgrade',
-    onSubmit: async () => {
-      runTask('Upgrade k3s', '/api/cluster/upgrade', { version: version.value.trim() });
-      return null;
-    },
+function serviceDialog(action) {
+  confirmDialog({
+    title: action === 'restart' ? 'Restart k3s?' : action === 'stop' ? 'Stop k3s?' : 'Start k3s?',
+    danger: action !== 'start',
+    message: action === 'stop'
+      ? 'Stops the k3s control plane service. Pods on worker nodes keep running, though no changes can be scheduled while k3s is stopped.'
+      : action === 'restart'
+        ? 'Restarts the k3s systemd service. Running pods stay alive.'
+        : 'Starts the k3s systemd service.',
+    confirmLabel: action[0].toUpperCase() + action.slice(1),
+    preview: previewBlock('service', { action }),
+    onConfirm: () => api('POST', '/api/cluster/service', { action }),
   });
 }
 
-function serviceDialog(action) {
-  const run = () => api('POST', '/api/cluster/service', { action });
-  if (action === 'start') {
-    run().then((result) => {
-      resultDialog(result.ok ? 'k3s started' : 'Could not start k3s', result);
-      loadServerLine();
-      refreshNow();
-    });
-    return;
-  }
-  confirmDialog({
-    title: (action === 'stop' ? 'Stop' : 'Restart') + ' k3s?',
-    message: action === 'stop'
-      ? 'The API stops answering and no pod is managed until k3s is started again. Pods on this machine stop; the workers keep theirs running.'
-      : 'The API does not answer for about a minute. Pods keep running.',
-    confirmLabel: action === 'stop' ? 'Stop k3s' : 'Restart k3s',
-    danger: action === 'stop',
-    preview: previewBlock('service', { action }),
-    onConfirm: async () => {
-      const result = await run();
-      loadServerLine();
-      return result;
+function upgradeDialog(s) {
+  const version = h('input', { class: 'input mono', value: s.default_version || '', required: '' });
+  openDialog({
+    title: 'Upgrade k3s',
+    body: [
+      h('p', {}, 'Current version: ' + (s.version || 'unknown')),
+      field('Target k3s version', version, 'Runs the k3s installer with INSTALL_K3S_VERSION.'),
+      previewBlock('upgrade', { version: s.default_version || '<version>' }),
+    ],
+    submitLabel: 'Upgrade',
+    onSubmit: async () => {
+      const v = version.value.trim();
+      if (!v) return 'Enter a k3s version.';
+      runTask('Upgrading k3s', '/api/cluster/upgrade', { version: v });
+      return null;
     },
   });
 }
@@ -182,20 +352,20 @@ function serviceDialog(action) {
 function tokenDialog() {
   const password = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: '' });
   openDialog({
-    title: 'Join token',
+    title: 'Cluster join token',
     body: [
-      h('p', {}, 'A machine that has this token can join the cluster. Enter your password to see it.'),
-      field('Password', password),
+      h('p', {}, 'Grants worker nodes permission to join this cluster. Keep it secret.'),
+      field('Password', password, 'Enter your password again to read /var/lib/rancher/k3s/server/node-token.'),
     ],
-    submitLabel: 'Show',
+    submitLabel: 'Reveal token',
     onSubmit: async () => {
-      const result = await api('POST', '/api/cluster/token', { password: password.value });
+      const pw = password.value;
       password.value = '';
+      const result = await api('POST', '/api/cluster/token', { password: pw });
       if (!result.ok) return result.data.error;
       return [
-        h('p', {}, 'A machine that has this token can join the cluster. Treat it like a password.'),
-        codeBlock(result.data.token),
-        commandsBlock('By hand', ['cat /var/lib/rancher/k3s/server/node-token']),
+        ranBlock(result),
+        h('pre', { class: 'log log-short mono' }, result.data.output),
       ];
     },
   });

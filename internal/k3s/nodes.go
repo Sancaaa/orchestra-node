@@ -19,9 +19,9 @@ type nodeMetrics struct {
 // nodeUsage reads `kubectl top nodes`. k3s ships metrics-server, but it needs a
 // minute after the start, so a missing answer is normal: the node is then listed
 // without numbers instead of failing the whole page.
-func nodeUsage(cmds *Commands) map[string]nodeMetrics {
+func (m *Manager) nodeUsage(cmds *Commands) map[string]nodeMetrics {
 	usage := map[string]nodeMetrics{}
-	text, err := kubectlRun(cmds, 10*time.Second, "", "top", "nodes", "--no-headers")
+	text, err := m.kubectlRun(cmds, 10*time.Second, "", "top", "nodes", "--no-headers")
 	if err != nil {
 		return usage
 	}
@@ -115,10 +115,10 @@ func (m *Manager) Nodes(cmds *Commands) ([]Node, error) {
 	var list struct {
 		Items []nodeItemJSON `json:"items"`
 	}
-	if err := kubectlJSON(cmds, &list, "get", "nodes"); err != nil {
+	if err := m.kubectlJSON(cmds, &list, "get", "nodes"); err != nil {
 		return nil, err
 	}
-	usage := nodeUsage(cmds)
+	usage := m.nodeUsage(cmds)
 	nodes := make([]Node, 0, len(list.Items))
 	for _, item := range list.Items {
 		nodes = append(nodes, parseNodeItem(item, usage))
@@ -148,7 +148,7 @@ func (m *Manager) DescribeNode(cmds *Commands, name string) (string, error) {
 	if !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "describe", "node", name)
+	return m.kubectl(cmds, "describe", "node", name)
 }
 
 // CordonNode stops new pods from being placed on the node; the running ones stay.
@@ -156,14 +156,14 @@ func (m *Manager) CordonNode(cmds *Commands, name string) (string, error) {
 	if !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "cordon", name)
+	return m.kubectl(cmds, "cordon", name)
 }
 
 func (m *Manager) UncordonNode(cmds *Commands, name string) (string, error) {
 	if !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "uncordon", name)
+	return m.kubectl(cmds, "uncordon", name)
 }
 
 // DrainNode cordons the node and moves its pods elsewhere. DaemonSet pods cannot
@@ -174,7 +174,7 @@ func (m *Manager) DrainNode(name string, w io.Writer) error {
 	if !ValidName(name) {
 		return errInvalidName
 	}
-	return kubectlStream(w, "drain", name, "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=120s")
+	return m.kubectlStream(w, "drain", name, "--ignore-daemonsets", "--delete-emptydir-data", "--timeout=120s")
 }
 
 // DeleteNode removes the node object. The machine itself is not touched: if it
@@ -183,5 +183,5 @@ func (m *Manager) DeleteNode(cmds *Commands, name string) (string, error) {
 	if !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "delete", "node", name)
+	return m.kubectl(cmds, "delete", "node", name)
 }

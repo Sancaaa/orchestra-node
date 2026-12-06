@@ -44,10 +44,10 @@ func podStatus(deleting bool, phase, reason string, initStatuses, statuses []con
 }
 
 // podUsage reads `kubectl top pods` for one namespace or all of them, keyed by "namespace/name".
-func podUsage(cmds *Commands, namespace string, nsArgs []string) map[string][2]string {
+func (m *Manager) podUsage(cmds *Commands, namespace string, nsArgs []string) map[string][2]string {
 	args := append([]string{"top", "pods"}, nsArgs...)
 	args = append(args, "--no-headers")
-	text, err := kubectlRun(cmds, 10*time.Second, "", args...)
+	text, err := m.kubectlRun(cmds, 10*time.Second, "", args...)
 	if err != nil {
 		return map[string][2]string{}
 	}
@@ -146,11 +146,11 @@ func (m *Manager) Pods(cmds *Commands, namespace string) ([]Pod, error) {
 	var list struct {
 		Items []podItemJSON `json:"items"`
 	}
-	if err := kubectlJSON(cmds, &list, append([]string{"get", "pods"}, nsArgs...)...); err != nil {
+	if err := m.kubectlJSON(cmds, &list, append([]string{"get", "pods"}, nsArgs...)...); err != nil {
 		return nil, err
 	}
 
-	usage := podUsage(cmds, namespace, nsArgs)
+	usage := m.podUsage(cmds, namespace, nsArgs)
 	pods := make([]Pod, 0, len(list.Items))
 	for _, item := range list.Items {
 		pods = append(pods, parsePodItem(item, usage))
@@ -163,7 +163,7 @@ func (m *Manager) DescribePod(cmds *Commands, namespace, name string) (string, e
 	if !ValidName(namespace) || !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "describe", "pod", name, "-n", namespace)
+	return m.kubectl(cmds, "describe", "pod", name, "-n", namespace)
 }
 
 func podLogArgs(namespace, name, container string, tail int, follow, previous bool) ([]string, error) {
@@ -196,7 +196,7 @@ func (m *Manager) PodLogs(cmds *Commands, namespace, name, container string, tai
 	if err != nil {
 		return "", err
 	}
-	return kubectl(cmds, args...)
+	return m.kubectl(cmds, args...)
 }
 
 // StreamPodLogs streams container logs (`kubectl logs -f` when follow && !previous)
@@ -206,7 +206,7 @@ func (m *Manager) StreamPodLogs(ctx context.Context, namespace, name, container 
 	if err != nil {
 		return err
 	}
-	return kubectlStreamCtx(ctx, w, args...)
+	return m.kubectlStreamCtx(ctx, w, args...)
 }
 
 // DeletePod removes one pod. If a Deployment owns it, a new one is started,
@@ -215,7 +215,7 @@ func (m *Manager) DeletePod(cmds *Commands, namespace, name string) (string, err
 	if !ValidName(namespace) || !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "delete", "pod", name, "-n", namespace, "--wait=false")
+	return m.kubectl(cmds, "delete", "pod", name, "-n", namespace, "--wait=false")
 }
 
 // SplitExec turns the command typed in the browser into arguments, honoring
@@ -305,7 +305,7 @@ func (m *Manager) Exec(cmds *Commands, namespace, name, container, command strin
 	}
 	args = append(append(args, "--"), argv...)
 
-	output, code, err := kubectlCombined(cmds, defaultTimeout, args...)
+	output, code, err := m.kubectlCombined(cmds, defaultTimeout, args...)
 	if err != nil {
 		return ExecResult{}, err
 	}

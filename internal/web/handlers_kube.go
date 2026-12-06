@@ -640,3 +640,75 @@ func (s *Server) Topology(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, body)
 }
+
+// ------------------------------------------------------------- helm
+
+func (s *Server) HelmReleases(w http.ResponseWriter, r *http.Request) {
+	var cmds k3s.Commands
+	res, err := s.mgr.HelmReleases(&cmds, r.URL.Query().Get("namespace"))
+	body := map[string]any{
+		"installed": res.Installed,
+		"message":   res.Message,
+		"releases":  res.Releases,
+		"commands":  commandsOf(cmds),
+	}
+	if err != nil {
+		body["error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+func (s *Server) HelmHistory(w http.ResponseWriter, r *http.Request) {
+	var cmds k3s.Commands
+	items, err := s.mgr.HelmHistory(&cmds, r.PathValue("namespace"), r.PathValue("name"))
+	writeList(w, items, cmds, err)
+}
+
+func (s *Server) HelmValues(w http.ResponseWriter, r *http.Request) {
+	var cmds k3s.Commands
+	all := r.URL.Query().Get("all") == "1" || r.URL.Query().Get("all") == "true"
+	out, err := s.mgr.HelmValues(&cmds, r.PathValue("namespace"), r.PathValue("name"), all)
+	writeResult(w, out, cmds, err)
+}
+
+func (s *Server) HelmManifest(w http.ResponseWriter, r *http.Request) {
+	var cmds k3s.Commands
+	out, err := s.mgr.HelmManifest(&cmds, r.PathValue("namespace"), r.PathValue("name"))
+	writeResult(w, out, cmds, err)
+}
+
+func (s *Server) HelmRollback(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Revision int `json:"revision"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	var cmds k3s.Commands
+	out, err := s.mgr.HelmRollback(&cmds, r.PathValue("namespace"), r.PathValue("name"), req.Revision)
+	writeResult(w, out, cmds, err)
+}
+
+func (s *Server) HelmUpgrade(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Chart       string `json:"chart"`
+		Version     string `json:"version"`
+		ValuesYAML  string `json:"values_yaml"`
+		ReuseValues bool   `json:"reuse_values"`
+		ResetValues bool   `json:"reset_values"`
+	}
+	if !readBody(w, r, &req) {
+		return
+	}
+	var cmds k3s.Commands
+	out, err := s.mgr.HelmUpgrade(&cmds, k3s.HelmUpgradeRequest{
+		Namespace:   r.PathValue("namespace"),
+		Name:        r.PathValue("name"),
+		Chart:       req.Chart,
+		Version:     req.Version,
+		ValuesYAML:  req.ValuesYAML,
+		ReuseValues: req.ReuseValues,
+		ResetValues: req.ResetValues,
+	})
+	writeResult(w, out, cmds, err)
+}

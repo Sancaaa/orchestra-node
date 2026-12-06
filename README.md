@@ -92,10 +92,10 @@ Deploy on a Linux control-plane VPS behind Caddy using `start.sh` (`sudo sh star
 ```
 cmd/orchestra-node/ CLI entrypoint, slog logging, graceful shutdown, user subcommands
 internal/store/     SQLite persistence (orchestra-node.db: users, sessions, history, auth.json import)
-internal/k3s/       kubectl/k3s wrappers, cluster lifecycle, TOFU SSH join, config.yaml editor, kubetest/ stub harness
-internal/web/       HTTP route table, RBAC permissions, auth, users/profile, History, rate limiter, POST SSE, security middleware
+internal/k3s/       kubectl/helm/k3s wrappers, multi-context kubeconfigs, etcd-snapshot, guardrails, kubetest/ stub harness
+internal/web/       HTTP route table, RBAC permissions, auth, History, rate limiter, POST SSE, WebSocket PTY, security middleware
 internal/service/   Linux systemd unit installer (orchestra-node.service)
-web/static/         Embedded vanilla JS/CSS SPA (app.js, deploy.js, cluster.js, no build step)
+web/static/         Embedded vanilla JS/CSS SPA (app.js, deploy.js, cluster.js, helm.js, topology.js, vendor/xterm.*)
 deploy/             Caddyfile template
 scripts/            Cross-compilation build script
 docs/               Deployment guide (docs/deploy.md) and roadmap (docs/roadmap.md)

@@ -28,8 +28,14 @@ const (
 // path inside the dashboard data directory, it holds no state: the cluster and
 // the files in /etc/rancher are the state.
 type Manager struct {
+	dataDir        string
 	knownHostsPath string
 	knownHostsMu   sync.Mutex
+
+	ctxMu         sync.RWMutex
+	activeID      string
+	activeKCPath  string
+	activeContext string
 }
 
 func NewManager(dataDir string) *Manager {
@@ -37,7 +43,9 @@ func NewManager(dataDir string) *Manager {
 	if dataDir != "" {
 		khPath = filepath.Join(dataDir, KnownHostsFile)
 	}
-	return &Manager{knownHostsPath: khPath}
+	m := &Manager{dataDir: dataDir, knownHostsPath: khPath}
+	m.loadActiveContext()
+	return m
 }
 
 // skippedInterfaces are the virtual interfaces k3s and Docker add. Their
@@ -122,6 +130,18 @@ func caddyActive() bool {
 // Status looks at this machine only: the binary, the systemd unit and the
 // config file. It asks the cluster one thing, whether Traefik is deployed.
 func (m *Manager) Status() ClusterStatus {
+	if ctx, ok := m.ActiveKubeContext(); ok {
+		return ClusterStatus{
+			AvailableIPs:   m.HostIPs(),
+			DefaultVersion: DefaultVersion,
+			Installed:      k3sInstalled(),
+			Running:        true,
+			Remote:         true,
+			ActiveContext:  ctx.Name,
+			ActiveServer:   ctx.Server,
+		}
+	}
+
 	status := ClusterStatus{
 		AvailableIPs:   m.HostIPs(),
 		DefaultVersion: DefaultVersion,
@@ -149,7 +169,7 @@ func (m *Manager) Status() ClusterStatus {
 	// the other ways to turn it off (a flag in the systemd unit) and the minute
 	// right after a start, before Traefik exists.
 	if status.Running && !configHasItem(string(config), "disable", "traefik") {
-		_, err := kubectl(nil, "-n", "kube-system", "get", "deployment", "traefik")
+		_, err := m.kubectl(nil, "-n", "kube-system", "get", "deployment", "traefik")
 		status.TraefikEnabled = err == nil
 	}
 	return status
@@ -166,10 +186,20 @@ func publicDomainFromConfig(config string) string {
 	return ""
 }
 
+func (m *Manager) requireLocal() error {
+	if m.IsRemote() {
+		return errors.New("this action only works on the local k3s control plane (switch back to Local cluster)")
+	}
+	return nil
+}
+
 // Token is the secret a new node needs to join. It is never part of Status, so
 // it is not sent every few seconds with the poll: the page asks for it when the
 // person presses the button.
 func (m *Manager) Token() (string, error) {
+	if err := m.requireLocal(); err != nil {
+		return "", err
+	}
 	data, err := os.ReadFile(TokenPath)
 	if err != nil {
 		return "", errors.New("k3s has not created a token yet: is the server installed and started?")
@@ -181,6 +211,9 @@ func (m *Manager) Token() (string, error) {
 // address 127.0.0.1, which only works on the server itself, so it is replaced by
 // the address the person will use.
 func (m *Manager) Kubeconfig(server string) (string, error) {
+	if err := m.requireLocal(); err != nil {
+		return "", err
+	}
 	if server == "" {
 		if ips := m.HostIPs(); len(ips) > 0 {
 			server = ips[0]
@@ -201,6 +234,9 @@ func (m *Manager) Kubeconfig(server string) (string, error) {
 
 // Config returns /etc/rancher/k3s/config.yaml for display.
 func (m *Manager) Config() (string, error) {
+	if err := m.requireLocal(); err != nil {
+		return "", err
+	}
 	data, err := os.ReadFile(ConfigFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return "# " + ConfigFile + " does not exist: k3s runs with its defaults.\n", nil
@@ -209,8 +245,11 @@ func (m *Manager) Config() (string, error) {
 }
 
 // ControlService starts, stops or restarts the k3s unit. Stopping it does not
-// stop this dashboard: that one is a separate unit, on purpose (see README).
+// stop this dashboard: that one is separate unit, on purpose (see README).
 func (m *Manager) ControlService(cmds *Commands, action string) (string, error) {
+	if err := m.requireLocal(); err != nil {
+		return "", err
+	}
 	switch action {
 	case "start", "stop", "restart":
 	default:

@@ -32,7 +32,7 @@ func (m *Manager) Storage(cmds *Commands, namespace string) (Storage, error) {
 			} `json:"status"`
 		} `json:"items"`
 	}
-	if err := kubectlJSON(cmds, &claims, append([]string{"get", "pvc"}, nsArgs...)...); err != nil {
+	if err := m.kubectlJSON(cmds, &claims, append([]string{"get", "pvc"}, nsArgs...)...); err != nil {
 		return Storage{}, err
 	}
 
@@ -56,7 +56,7 @@ func (m *Manager) Storage(cmds *Commands, namespace string) (Storage, error) {
 			} `json:"status"`
 		} `json:"items"`
 	}
-	if err := kubectlJSON(cmds, &volumes, "get", "pv"); err != nil {
+	if err := m.kubectlJSON(cmds, &volumes, "get", "pv"); err != nil {
 		return Storage{}, err
 	}
 
@@ -78,7 +78,7 @@ func (m *Manager) Storage(cmds *Commands, namespace string) (Storage, error) {
 		} `json:"items"`
 	}
 	usedBy := map[string][]string{}
-	if err := kubectlJSON(cmds, &pods, append([]string{"get", "pods"}, nsArgs...)...); err == nil {
+	if err := m.kubectlJSON(cmds, &pods, append([]string{"get", "pods"}, nsArgs...)...); err == nil {
 		for _, pod := range pods.Items {
 			for _, v := range pod.Spec.Volumes {
 				if v.PersistentVolumeClaim != nil {
@@ -130,5 +130,5 @@ func (m *Manager) DeleteClaim(cmds *Commands, namespace, name string) (string, e
 	if !ValidName(namespace) || !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "delete", "pvc", name, "-n", namespace, "--wait=false")
+	return m.kubectl(cmds, "delete", "pvc", name, "-n", namespace, "--wait=false")
 }

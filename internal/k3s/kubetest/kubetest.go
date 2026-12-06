@@ -70,8 +70,37 @@ func ensureBinary(t *testing.T) string {
 // duration of t.
 func Install(t *testing.T, rules []Rule) *Stub {
 	t.Helper()
+	return InstallTools(t, []string{"kubectl"}, rules)
+}
+
+// InstallTools places stub binaries for the named CLIs (e.g. "kubectl",
+// "helm", "k3s") in a per-test directory at the front of PATH.
+func InstallTools(t *testing.T, tools []string, rules []Rule) *Stub {
+	t.Helper()
 	bin := ensureBinary(t)
 	dir := t.TempDir()
+
+	srcName := "kubectl"
+	if runtime.GOOS == "windows" {
+		srcName = "kubectl.exe"
+	}
+	srcBytes, err := os.ReadFile(filepath.Join(bin, srcName))
+	if err != nil {
+		t.Fatalf("read stub binary: %v", err)
+	}
+	toolDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(toolDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools {
+		name := tool
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		if err := os.WriteFile(filepath.Join(toolDir, name), srcBytes, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	rulesPath := filepath.Join(dir, "rules.json")
 	data, err := json.Marshal(rules)
@@ -87,7 +116,7 @@ func Install(t *testing.T, rules []Rule) *Stub {
 	}
 	logPath := filepath.Join(dir, "calls.jsonl")
 
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", toolDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("KUBECONFIG", kubeconfig)
 	t.Setenv("KUBESTUB_RULES", rulesPath)
 	t.Setenv("KUBESTUB_LOG", logPath)

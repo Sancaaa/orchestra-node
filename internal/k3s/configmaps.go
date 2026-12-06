@@ -70,7 +70,7 @@ func (m *Manager) ConfigMaps(cmds *Commands, namespace string) ([]ConfigMap, err
 		return nil, err
 	}
 	var list configList
-	if err := kubectlJSON(cmds, &list, append([]string{"get", "configmaps"}, nsArgs...)...); err != nil {
+	if err := m.kubectlJSON(cmds, &list, append([]string{"get", "configmaps"}, nsArgs...)...); err != nil {
 		return nil, err
 	}
 	maps := []ConfigMap{}
@@ -93,7 +93,7 @@ func (m *Manager) ConfigMapData(cmds *Commands, namespace, name string) (map[str
 	var cm struct {
 		Data map[string]string `json:"data"`
 	}
-	if err := kubectlJSON(cmds, &cm, "get", "configmap", name, "-n", namespace); err != nil {
+	if err := m.kubectlJSON(cmds, &cm, "get", "configmap", name, "-n", namespace); err != nil {
 		return nil, err
 	}
 	if cm.Data == nil {
@@ -114,7 +114,7 @@ func (m *Manager) Secrets(cmds *Commands, namespace string) ([]Secret, error) {
 	}
 	args := append([]string{"get", "secrets"}, nsArgs...)
 	args = append(args, "-o", secretListTemplate)
-	text, err := kubectl(cmds, args...)
+	text, err := m.kubectl(cmds, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -155,13 +155,13 @@ func (m *Manager) Secrets(cmds *Commands, namespace string) ([]Secret, error) {
 // The command recorded is the `create ... --from-literal` form a person would
 // type, with what is shown decided by the caller: that teaches the usual command,
 // and the real one ("kubectl create -f - < manifest") would say nothing.
-func createFromManifest(cmds *Commands, manifest map[string]any, shown string) (string, error) {
+func (m *Manager) createFromManifest(cmds *Commands, manifest map[string]any, shown string) (string, error) {
 	text, err := json.Marshal(manifest)
 	if err != nil {
 		return "", err
 	}
 	cmds.add(shown)
-	return kubectlRun(nil, defaultTimeout, string(text), "create", "-f", "-")
+	return m.kubectlRun(nil, defaultTimeout, string(text), "create", "-f", "-")
 }
 
 const maxShownLiteralBytes = 128
@@ -197,7 +197,7 @@ func (m *Manager) CreateConfigMap(cmds *Commands, namespace, name string, data m
 		return "", err
 	}
 	shown := commandLine("kubectl", append([]string{"create", "configmap", name, "-n", namespace}, literalArgs(data, false)...))
-	return createFromManifest(cmds, map[string]any{
+	return m.createFromManifest(cmds, map[string]any{
 		"apiVersion": "v1", "kind": "ConfigMap",
 		"metadata": map[string]string{"name": name, "namespace": namespace},
 		"data":     data,
@@ -215,7 +215,7 @@ func (m *Manager) CreateSecret(cmds *Commands, namespace, name string, data map[
 	// answer (shown "<value>" contains a "<", so commandLine quotes it, as a shell
 	// would need).
 	shown := commandLine("kubectl", append([]string{"create", "secret", "generic", name, "-n", namespace}, literalArgs(data, true)...))
-	return createFromManifest(cmds, map[string]any{
+	return m.createFromManifest(cmds, map[string]any{
 		"apiVersion": "v1", "kind": "Secret", "type": "Opaque",
 		"metadata":   map[string]string{"name": name, "namespace": namespace},
 		"stringData": data, // stringData: plain text, Kubernetes encodes it to base64 itself
@@ -226,12 +226,12 @@ func (m *Manager) DeleteConfigMap(cmds *Commands, namespace, name string) (strin
 	if !ValidName(namespace) || !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "delete", "configmap", name, "-n", namespace)
+	return m.kubectl(cmds, "delete", "configmap", name, "-n", namespace)
 }
 
 func (m *Manager) DeleteSecret(cmds *Commands, namespace, name string) (string, error) {
 	if !ValidName(namespace) || !ValidName(name) {
 		return "", errInvalidName
 	}
-	return kubectl(cmds, "delete", "secret", name, "-n", namespace)
+	return m.kubectl(cmds, "delete", "secret", name, "-n", namespace)
 }

@@ -319,3 +319,97 @@ func TestStreamingLogsPodShellAuthAndTopologyWithStub(t *testing.T) {
 		t.Fatalf("unexpected topology response: %+v", topoResp)
 	}
 }
+
+func TestK11ContextsEtcdHelmHTTPAndHistory(t *testing.T) {
+	kubetest.InstallTools(t, []string{"kubectl", "helm", "k3s"}, []kubetest.Rule{
+		{Match: []string{"--kubeconfig"}, Stdout: `{"items":[]}`},
+		{Match: []string{"etcd-snapshot", "ls"}, Stdout: `[{"name":"snap-1","size":2048,"createdTime":"2026-12-06T12:00:00Z"}]`},
+		{Match: []string{"etcd-snapshot", "save"}, Stdout: "saved snap-2\n"},
+		{Match: []string{"etcd-snapshot", "delete", "snap-1"}, Stdout: "deleted snap-1\n"},
+		{Match: []string{"list", "-o", "json"}, Stdout: `[{"name":"web","namespace":"default","revision":"1","status":"deployed","chart":"web-1.0.0"}]`},
+		{Match: []string{"history", "web"}, Stdout: `[{"revision":1,"status":"deployed","chart":"web-1.0.0","description":"Install complete"}]`},
+		{Match: []string{"get", "values", "web"}, Stdout: "replicas: 1\n"},
+		{Match: []string{"get", "manifest", "web"}, Stdout: "kind: Service\n"},
+		{Match: []string{"rollback", "web"}, Stdout: "rolled back\n"},
+		{Match: []string{"upgrade", "web"}, Stdout: "upgraded\n"},
+	})
+
+	a := newTestApp(t)
+	_, viewer := a.user("viewer", store.RoleViewer)
+	_, operator := a.user("operator", store.RoleOperator)
+	_, admin := a.user("admin", store.RoleAdmin)
+
+	// Helm viewer + operator flows.
+	if rec := a.do(http.MethodGet, "/api/helm", viewer, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"installed":true`) {
+		t.Fatalf("GET /api/helm: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := a.do(http.MethodGet, "/api/helm/default/web/history", viewer, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Install complete"`) {
+		t.Fatalf("GET /api/helm/default/web/history: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := a.do(http.MethodGet, "/api/helm/default/web/values", viewer, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer GET values: got %d, want 403", rec.Code)
+	}
+	if rec := a.do(http.MethodGet, "/api/helm/default/web/values", operator, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "replicas: 1") {
+		t.Fatalf("operator GET values: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := a.do(http.MethodPost, "/api/helm/default/web/upgrade", operator, map[string]any{"chart": "repo/web", "values_yaml": "replicas: 2\n"}); rec.Code != http.StatusOK {
+		t.Fatalf("operator upgrade: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := a.do(http.MethodPost, "/api/helm/default/web/rollback", operator, map[string]any{"revision": 1}); rec.Code != http.StatusOK {
+		t.Fatalf("operator rollback: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// etcd snapshots: viewer list, admin create & delete.
+	if rec := a.do(http.MethodGet, "/api/cluster/snapshots", viewer, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"supported":true`) {
+		t.Fatalf("GET /api/cluster/snapshots: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := a.do(http.MethodPost, "/api/cluster/snapshots", operator, map[string]any{"name": "snap-2"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("operator create snapshot: got %d, want 403", rec.Code)
+	}
+	if rec := a.do(http.MethodPost, "/api/cluster/snapshots", admin, map[string]any{"name": "snap-2"}); rec.Code != http.StatusOK {
+		t.Fatalf("admin create snapshot: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := a.do(http.MethodDelete, "/api/cluster/snapshots/snap-1", admin, nil); rec.Code != http.StatusOK {
+		t.Fatalf("admin delete snapshot: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Remote kubeconfig context: add, select, verify local endpoints reject, and audit omits raw token.
+	kc := "apiVersion: v1\nkind: Config\ncurrent-context: ext\nclusters:\n  - name: c\n    cluster:\n      server: https://203.0.113.50:6443\ncontexts:\n  - name: ext\n    context:\n      cluster: c\n      user: u\nusers:\n  - name: u\n    user:\n      token: TOP_SECRET_KUBE_TOKEN\n"
+	addRec := a.do(http.MethodPost, "/api/cluster/contexts", admin, map[string]any{"name": "External", "kubeconfig": kc})
+	if addRec.Code != http.StatusOK || strings.Contains(addRec.Body.String(), "TOP_SECRET_KUBE_TOKEN") {
+		t.Fatalf("POST /api/cluster/contexts: %d %s", addRec.Code, addRec.Body.String())
+	}
+	var addResp struct {
+		Context struct {
+			ID string `json:"id"`
+		} `json:"context"`
+	}
+	if err := json.Unmarshal(addRec.Body.Bytes(), &addResp); err != nil {
+		t.Fatal(err)
+	}
+	if rec := a.do(http.MethodPost, "/api/cluster/contexts/select", admin, map[string]any{"id": addResp.Context.ID}); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/cluster/contexts/select: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := a.do(http.MethodGet, "/api/status", viewer, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"remote":true`) {
+		t.Fatalf("GET /api/status in remote mode: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := a.do(http.MethodPost, "/api/cluster/service", admin, map[string]any{"action": "restart"}); rec.Code == http.StatusOK {
+		t.Fatalf("expected remote /api/cluster/service failure, got 200")
+	}
+	if rec := a.do(http.MethodDelete, "/api/cluster/contexts/"+addResp.Context.ID, admin, nil); rec.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/cluster/contexts: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// History captures mutations without leaking secret tokens.
+	histRec := a.do(http.MethodGet, "/api/history", admin, nil)
+	if histRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/history: %d", histRec.Code)
+	}
+	histBody := histRec.Body.String()
+	if strings.Contains(histBody, "TOP_SECRET_KUBE_TOKEN") {
+		t.Fatal("History leaked kubeconfig token!")
+	}
+	if !strings.Contains(histBody, "added remote kubeconfig context External") || !strings.Contains(histBody, "helm rollback web 1 -n default") {
+		t.Fatalf("expected K11 actions in History, got: %s", histBody)
+	}
+}

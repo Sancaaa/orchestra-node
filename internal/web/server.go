@@ -112,6 +112,13 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/workers/script", action: ActionClusterRoot, handle: s.audited(s.WorkerScript)},
 		{pattern: "GET /api/workers/reachable", action: ActionClusterRoot, handle: s.audited(s.WorkerReachable)},
 		{pattern: "POST /api/workers/ssh-join", action: ActionClusterRoot, handle: s.audited(s.JoinOverSSH)},
+		{pattern: "GET /api/cluster/contexts", action: ActionView, handle: s.audited(s.Contexts)},
+		{pattern: "POST /api/cluster/contexts", action: ActionClusterRoot, handle: s.audited(s.AddContext)},
+		{pattern: "POST /api/cluster/contexts/select", action: ActionClusterRoot, handle: s.audited(s.SelectContext)},
+		{pattern: "DELETE /api/cluster/contexts/{id}", action: ActionClusterRoot, handle: s.audited(s.DeleteContext)},
+		{pattern: "GET /api/cluster/snapshots", action: ActionView, handle: s.audited(s.EtcdSnapshots)},
+		{pattern: "POST /api/cluster/snapshots", action: ActionClusterRoot, handle: s.audited(s.CreateEtcdSnapshot)},
+		{pattern: "DELETE /api/cluster/snapshots/{name}", action: ActionClusterRoot, handle: s.audited(s.DeleteEtcdSnapshot)},
 
 		// Nodes (view for viewer, cordon/drain for operator, delete for admin).
 		{pattern: "GET /api/nodes", action: ActionView, handle: s.audited(s.Nodes)},
@@ -163,6 +170,14 @@ func (s *Server) routes() []route {
 		{pattern: "DELETE /api/storage/{namespace}/{name}", action: ActionOperate, handle: s.audited(s.DeleteClaim)},
 		{pattern: "GET /api/topology", action: ActionView, handle: s.audited(s.Topology)},
 		{pattern: "GET /api/events", action: ActionView, handle: s.audited(s.Events)},
+
+		// Helm releases.
+		{pattern: "GET /api/helm", action: ActionView, handle: s.audited(s.HelmReleases)},
+		{pattern: "GET /api/helm/{namespace}/{name}/history", action: ActionView, handle: s.audited(s.HelmHistory)},
+		{pattern: "GET /api/helm/{namespace}/{name}/values", action: ActionOperate, handle: s.audited(s.HelmValues)},
+		{pattern: "GET /api/helm/{namespace}/{name}/manifest", action: ActionOperate, handle: s.audited(s.HelmManifest)},
+		{pattern: "POST /api/helm/{namespace}/{name}/rollback", action: ActionOperate, handle: s.audited(s.HelmRollback)},
+		{pattern: "POST /api/helm/{namespace}/{name}/upgrade", action: ActionOperate, handle: s.audited(s.HelmUpgrade)},
 
 		// Everything else under /api: a person who is not logged in gets the same
 		// 401 as for a real route (nothing about the API is learned without a

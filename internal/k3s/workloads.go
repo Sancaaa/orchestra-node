@@ -167,7 +167,7 @@ func (m *Manager) Workloads(cmds *Commands, namespace string) ([]Workload, error
 		Items []workloadItemJSON `json:"items"`
 	}
 	args := append([]string{"get", "deployments,statefulsets,daemonsets,jobs,cronjobs"}, nsArgs...)
-	if err := kubectlJSON(cmds, &list, args...); err != nil {
+	if err := m.kubectlJSON(cmds, &list, args...); err != nil {
 		return nil, err
 	}
 
@@ -209,7 +209,7 @@ func (m *Manager) DescribeWorkload(cmds *Commands, namespace, kind, name string)
 	if err != nil {
 		return "", err
 	}
-	return kubectl(cmds, "describe", ref, "-n", namespace)
+	return m.kubectl(cmds, "describe", ref, "-n", namespace)
 }
 
 func (m *Manager) ScaleWorkload(cmds *Commands, namespace, kind, name string, replicas int) (string, error) {
@@ -223,7 +223,7 @@ func (m *Manager) ScaleWorkload(cmds *Commands, namespace, kind, name string, re
 	if replicas < 0 || replicas > 100 {
 		return "", errors.New("replicas must be between 0 and 100")
 	}
-	return kubectl(cmds, "scale", ref, "-n", namespace, "--replicas="+strconv.Itoa(replicas))
+	return m.kubectl(cmds, "scale", ref, "-n", namespace, "--replicas="+strconv.Itoa(replicas))
 }
 
 // RestartWorkload replaces the pods one by one (a rolling restart), so the
@@ -236,7 +236,7 @@ func (m *Manager) RestartWorkload(cmds *Commands, namespace, kind, name string) 
 	if kind == "job" || kind == "cronjob" {
 		return "", fmt.Errorf("a %s does not support rollout restart", kind)
 	}
-	return kubectl(cmds, "rollout", "restart", ref, "-n", namespace)
+	return m.kubectl(cmds, "rollout", "restart", ref, "-n", namespace)
 }
 
 // deployerExtras are the objects the Deploy page creates next to a Deployment,
@@ -256,7 +256,7 @@ func (m *Manager) DeleteWorkload(cmds *Commands, namespace, kind, name string) (
 	if err != nil {
 		return "", err
 	}
-	output, err := kubectl(cmds, "delete", ref, "-n", namespace, "--wait=false")
+	output, err := m.kubectl(cmds, "delete", ref, "-n", namespace, "--wait=false")
 	if err != nil {
 		return output, err
 	}
@@ -264,7 +264,7 @@ func (m *Manager) DeleteWorkload(cmds *Commands, namespace, kind, name string) (
 		for _, extra := range deployerExtras(name) {
 			// Errors are ignored on purpose: "not found" is the normal case, and
 			// the Deployment itself is already gone.
-			if text, err := kubectl(cmds, "delete", extra, "-n", namespace, "--ignore-not-found", "--wait=false"); err == nil && text != "" {
+			if text, err := m.kubectl(cmds, "delete", extra, "-n", namespace, "--ignore-not-found", "--wait=false"); err == nil && text != "" {
 				output += "\n" + text
 			}
 		}
@@ -282,7 +282,7 @@ func (m *Manager) Apply(cmds *Commands, manifest string, dryRun bool) (string, e
 	if dryRun {
 		args = append(args, "--dry-run=server")
 	}
-	return kubectlRun(cmds, defaultTimeout, manifest, args...)
+	return m.kubectlRun(cmds, defaultTimeout, manifest, args...)
 }
 
 // Diff runs `kubectl diff -f -`. kubectl diff exits 0 when unchanged, 1 when
@@ -291,7 +291,7 @@ func (m *Manager) Diff(cmds *Commands, manifest string) (output string, changed 
 	if len(manifest) == 0 {
 		return "", false, errors.New("the manifest is empty")
 	}
-	stdout, stderr, code, err := kubectlRunCode(cmds, defaultTimeout, manifest, "diff", "-f", "-")
+	stdout, stderr, code, err := m.kubectlRunCode(cmds, defaultTimeout, manifest, "diff", "-f", "-")
 	if err != nil {
 		return "", false, err
 	}
@@ -329,7 +329,7 @@ func (m *Manager) TriggerCronJob(cmds *Commands, namespace, name string) (string
 		prefix = "cron"
 	}
 	jobName := fmt.Sprintf("%s-manual-%05d", prefix, time.Now().Unix()%100000)
-	return kubectl(cmds, "create", "job", jobName, "--from=cronjob/"+name, "-n", namespace)
+	return m.kubectl(cmds, "create", "job", jobName, "--from=cronjob/"+name, "-n", namespace)
 }
 
 // CheckWorkload says whether namespace, kind and name are acceptable, so a
@@ -359,14 +359,14 @@ func (m *Manager) WorkloadHistory(cmds *Commands, namespace, kind, name string) 
 	if kind == "job" || kind == "cronjob" {
 		return "", fmt.Errorf("a %s has no rollout history", kind)
 	}
-	return kubectl(cmds, "rollout", "history", ref, "-n", namespace)
+	return m.kubectl(cmds, "rollout", "history", ref, "-n", namespace)
 }
 
 // rolloutStatus waits until the new pods are ready, or two minutes have passed.
 // Without it the task would say "done" while the rollout is still going, or is
 // stuck on an image that cannot be pulled.
-func rolloutStatus(w io.Writer, namespace, ref string) error {
-	return kubectlStream(w, "rollout", "status", ref, "-n", namespace, "--timeout=120s")
+func (m *Manager) rolloutStatus(w io.Writer, namespace, ref string) error {
+	return m.kubectlStream(w, "rollout", "status", ref, "-n", namespace, "--timeout=120s")
 }
 
 // UndoWorkload goes back to the previous revision and follows the rollout.
@@ -378,10 +378,10 @@ func (m *Manager) UndoWorkload(namespace, kind, name string, w io.Writer) error 
 	if kind == "job" || kind == "cronjob" {
 		return fmt.Errorf("a %s does not support rollout undo", kind)
 	}
-	if err := kubectlStream(w, "rollout", "undo", ref, "-n", namespace); err != nil {
+	if err := m.kubectlStream(w, "rollout", "undo", ref, "-n", namespace); err != nil {
 		return err
 	}
-	return rolloutStatus(w, namespace, ref)
+	return m.rolloutStatus(w, namespace, ref)
 }
 
 // SetImage changes the image of one container, which starts a rolling update,
@@ -400,8 +400,8 @@ func (m *Manager) SetImage(namespace, kind, name, container, image string, w io.
 	if !ValidImage(image) {
 		return errors.New("the image must look like nginx:1.27 or ghcr.io/team/app:9c1e2d4")
 	}
-	if err := kubectlStream(w, "set", "image", ref, container+"="+image, "-n", namespace); err != nil {
+	if err := m.kubectlStream(w, "set", "image", ref, container+"="+image, "-n", namespace); err != nil {
 		return err
 	}
-	return rolloutStatus(w, namespace, ref)
+	return m.rolloutStatus(w, namespace, ref)
 }

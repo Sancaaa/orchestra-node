@@ -19,6 +19,9 @@ type ClusterStatus struct {
 	TraefikEnabled  bool     `json:"traefik_enabled"`
 	FastNodeMonitor bool     `json:"fast_node_monitor"`
 	CaddyRunning    bool     `json:"caddy_running,omitempty"`
+	Remote          bool     `json:"remote,omitempty"`
+	ActiveContext   string   `json:"active_context,omitempty"`
+	ActiveServer    string   `json:"active_server,omitempty"`
 }
 
 type Node struct {

@@ -111,6 +111,7 @@ const ICON_USERS = 'M6 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM2 13.5c0-2 1.8-3
 const ICON_SETTINGS = 'M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1';
 const ICON_CHEVRON = 'M6 4l4 4-4 4';
 const ICON_TOPOLOGY = 'M2.5 3.5h3.5v3H2.5zM10 2.5h3.5v3H10zM10 10.5h3.5v3H10zM6 5h2l2-1M8 5l2 7';
+const ICON_HELM = 'M3 4.5L8 2l5 2.5v7L8 14l-5-2.5zM8 7v7M3 4.5L8 7l5-2.5';
 
 // A button with a small picture in front of its label.
 function iconButton(label, pathData, className, onClick) {
@@ -466,6 +467,10 @@ function previewCommand(action, t) {
       ? ['kubectl diff -f ' + t.file]
       : ['kubectl apply -f ' + t.file + (t.dryRun ? ' --dry-run=server' : '')];
     case 'trigger-cronjob': return ['kubectl create job ' + t.name + '-manual -n ' + t.namespace + ' --from=cronjob/' + t.name];
+    case 'etcd-snapshot-save': return ['k3s etcd-snapshot save'];
+    case 'etcd-snapshot-delete': return ['k3s etcd-snapshot delete ' + t.name];
+    case 'helm-rollback': return ['helm rollback ' + t.name + (t.revision > 0 ? ' ' + t.revision : '') + ns];
+    case 'helm-upgrade': return ['helm upgrade ' + t.name + ' ' + t.chart + ns];
   }
   return [];
 }
@@ -816,7 +821,7 @@ function nodeStatus(node) {
 }
 
 function renderNodes(d) {
-  const addWorker = isAdmin() ? iconButton('Add worker node', ICON_PLUS, 'btn btn-primary', () => addWorkerDialog(d.status)) : null;
+  const addWorker = isAdmin() && !d.status.remote ? iconButton('Add worker node', ICON_PLUS, 'btn btn-primary', () => addWorkerDialog(d.status)) : null;
   const head = pageHead('Nodes', 'The machines of the cluster. Add a worker to run more pods.', addWorker);
   const hand = byHand([d.nodes], ['kubectl get nodes -o wide', 'kubectl describe node <node>', 'kubectl cordon <node>', 'kubectl drain <node> --ignore-daemonsets']);
   if (d.nodes.error) return [head, hand, listNotice(d.nodes)];
@@ -2297,6 +2302,7 @@ function navStructure() {
         label: 'Resources',
         items: [
           { href: '#/topology', label: 'Topology', icon: ICON_TOPOLOGY },
+          { href: '#/helm', label: 'Helm', icon: ICON_HELM },
           { href: '#/network', label: 'Network', icon: ICON_NETWORK },
           { href: '#/config', label: 'Config', icon: ICON_CONFIG },
           { href: '#/storage', label: 'Storage', icon: ICON_STORAGE },
@@ -2382,6 +2388,10 @@ async function loadServerLine() {
   const line = document.getElementById('server-line');
   try {
     const s = await fetchJSON('/api/status');
+    if (s.remote) {
+      line.textContent = 'remote · ' + (s.active_context || 'context');
+      return;
+    }
     const tag = k3sVersionTag(s.version);
     if (!s.installed) line.textContent = 'k3s not installed';
     else line.textContent = (tag || 'k3s') + ' · ' + (s.running ? 'running' : 'stopped');
@@ -2558,6 +2568,7 @@ const routes = [
   { pattern: /^#\/workloads$/, load: loadWorkloads, render: renderWorkloads, nav: '#/workloads', title: 'Workloads' },
   { pattern: /^#\/pods$/, load: loadPods, render: renderPods, nav: '#/pods', title: 'Pods' },
   { pattern: /^#\/topology$/, load: () => loadTopology(), render: (d) => renderTopology(d), nav: '#/topology', title: 'Topology' },
+  { pattern: /^#\/helm$/, load: () => loadHelm(), render: (d) => renderHelm(d), nav: '#/helm', title: 'Helm' },
   { pattern: /^#\/network$/, load: loadNetwork, render: renderNetwork, nav: '#/network', title: 'Network' },
   { pattern: /^#\/namespaces$/, load: loadNamespaces, render: renderNamespaces, nav: '#/namespaces', title: 'Namespaces' },
   { pattern: /^#\/deploy$/, load: () => loadDeploy(), render: (d) => renderDeploy(d), nav: '#/deploy', title: 'Deploy', static: true },
