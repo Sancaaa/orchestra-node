@@ -2,7 +2,7 @@
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order, and don't start the next milestone until every done criterion of the current one is checked. This is the same way of working as headnode's `docs/roadmap.md`, but it is `orchestra-node`'s own roadmap: its decisions are `OD-xx` in [`otherDashboard/decisions.md`](../../decisions.md), never headnode's.
 
-**K0 through K9 are done (including live VPS verification of K1–K6, K8 rename/cleanup, and K9 Deploy guardrails, `kubectl diff`, and Jobs/CronJobs). Next: K10 — Live observability: Streaming Logs, Interactive Pod Shell & Resource Topology (OD-48).**
+**K0 through K10 are done (including live VPS verification of K1–K6, K8 rename/cleanup, K9 Deploy guardrails/diff/Jobs, and K10 streaming logs, interactive pod shell, and Resource Topology). Next: K11 — Cluster operations: Helm Releases, `etcd-snapshot` & Multi-Context `kubeconfig` (OD-48).**
 
 The one fact behind K2 to K5: the dashboard runs `kubectl`, `systemctl` and the k3s installer **on the machine it runs on**. Deployed on a VPS, the VPS is the k3s control plane, and the dashboard is a web page on the internet that is cluster-admin of it. Nothing of that may be reachable without a login and HTTPS.
 
@@ -169,11 +169,11 @@ The idea: bring `infra-node`-grade safety guardrails and preview diffs to Kubern
 ## K10 — Live observability: Streaming Logs, Interactive Pod Shell & Resource Topology (OD-48)
 The idea: remove the friction of manual terminal checks for pod debugging and visualize Kubernetes resource wiring.
 
-- [ ] **Live streaming pod logs (`kubectl logs -f`):**
+- [x] **Live streaming pod logs (`kubectl logs -f`):**
   - Stream container logs over POST SSE (reusing `internal/web/sse.go` and bounded timeouts) with pause/auto-scroll and `--previous` support.
-- [ ] **Interactive pod shell (`xterm.js`, admin/operator audited):**
+- [x] **Interactive pod shell (`xterm.js`, admin/operator audited):**
   - Optional interactive WebSocket PTY terminal into a pod (`kubectl exec -it`) using vendored `xterm.js` (matching `headnode`), audited on session start/end, keeping existing non-interactive one-shot `exec` as a lightweight fallback.
-- [ ] **Read-only Resource Topology view:**
+- [x] **Read-only Resource Topology view:**
   - Visualize `Ingress → Service → Workload / Pod → PVC` relationships per namespace so routing/endpoint issues (like 502s or unbound PVCs) are visible at a glance.
 
 **Done when:** streaming logs work cleanly over Caddy without buffering stalls, interactive pod exec respects RBAC and audits sessions, and Topology renders live relationships from cluster resources.

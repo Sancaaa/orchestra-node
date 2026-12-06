@@ -19,7 +19,9 @@ func TestStaticServesThePageAndItsFiles(t *testing.T) {
 	if page.Code != 200 ||
 		!strings.Contains(page.Body.String(), `src="/app.js"`) ||
 		!strings.Contains(page.Body.String(), `src="/deploy.js"`) ||
-		!strings.Contains(page.Body.String(), `src="/cluster.js"`) {
+		!strings.Contains(page.Body.String(), `src="/cluster.js"`) ||
+		!strings.Contains(page.Body.String(), `src="/topology.js"`) ||
+		!strings.Contains(page.Body.String(), `src="/vendor/xterm.js"`) {
 		t.Fatalf("the page: code %d, body %q", page.Code, page.Body.String())
 	}
 
@@ -33,6 +35,10 @@ func TestStaticServesThePageAndItsFiles(t *testing.T) {
 		"/app.js",
 		"/deploy.js",
 		"/cluster.js",
+		"/topology.js",
+		"/vendor/xterm.js",
+		"/vendor/xterm.css",
+		"/vendor/addon-fit.js",
 		"/style.css",
 		"/orchestra-node-mark.svg",
 		"/headnode-mark.svg",

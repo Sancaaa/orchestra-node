@@ -277,18 +277,25 @@ func kubectlCombined(cmds *Commands, timeout time.Duration, args ...string) (str
 // it comes. It is for commands that take a while, like drain. It writes the
 // command first, as "$ kubectl ...", so the log reads like a terminal session.
 func kubectlStream(w io.Writer, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), streamTimeout)
+	defer cancel()
+	return kubectlStreamCtx(ctx, w, args...)
+}
+
+func kubectlStreamCtx(ctx context.Context, w io.Writer, args ...string) error {
 	if err := checkKubeconfig(); err != nil {
 		return err
 	}
 	fmt.Fprintln(w, "$ "+kubectlLine(args))
-	ctx, cancel := context.WithTimeout(context.Background(), streamTimeout)
-	defer cancel()
 	cmd := kubectlCommand(ctx, args...)
 	// The same writer for both: os/exec then uses one pipe, so lines of the two
 	// streams never get mixed in the middle.
 	cmd.Stdout = w
 	cmd.Stderr = w
 	if err := cmd.Run(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return errors.New("kubectl was not found: install k3s first")
+		}
 		if ctx.Err() == context.DeadlineExceeded {
 			return errors.New("kubectl timed out")
 		}

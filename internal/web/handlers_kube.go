@@ -1,12 +1,18 @@
 package web
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"orchestra-node/internal/k3s"
+	"orchestra-node/internal/store"
 )
 
 // The handlers for what is inside the cluster. Each one reads the URL, calls the
@@ -310,6 +316,187 @@ func (s *Server) PodLogs(w http.ResponseWriter, r *http.Request) {
 	writeResult(w, out, cmds, err)
 }
 
+const logStreamTimeout = 15 * time.Minute
+
+// PodLogsStream streams `kubectl logs -f` over POST SSE with bounded timeout
+// and periodic keepalive comments so Caddy never stalls or drops idle logs.
+func (s *Server) PodLogsStream(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "Streaming is not supported here.")
+		return
+	}
+	var req struct {
+		Container string `json:"container"`
+		Tail      int    `json:"tail"`
+		Follow    bool   `json:"follow"`
+		Previous  bool   `json:"previous"`
+	}
+	if !readBody(w, r, &req) {
+		return
+	}
+	if req.Tail == 0 {
+		req.Tail = 200
+	}
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	if !k3s.ValidName(ns) || !k3s.ValidName(name) || (req.Container != "" && !k3s.ValidName(req.Container)) {
+		writeError(w, http.StatusBadRequest, "invalid pod or container name")
+		return
+	}
+	if req.Tail < 1 || req.Tail > 5000 {
+		writeError(w, http.StatusBadRequest, "tail must be between 1 and 5000 lines")
+		return
+	}
+
+	auditHandled(w)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	ctx, cancel := context.WithTimeout(r.Context(), logStreamTimeout)
+	defer cancel()
+
+	out := &sseWriter{w: w, flusher: flusher}
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				out.comment("keepalive")
+			}
+		}
+	}()
+
+	err := s.mgr.StreamPodLogs(ctx, ns, name, req.Container, req.Tail, req.Follow, req.Previous, out)
+	close(done)
+	if ctx.Err() == context.Canceled {
+		return
+	}
+	out.finish(err)
+}
+
+// ShellPod upgrades to a WebSocket and attaches an interactive `kubectl exec -it`
+// PTY session (admin/operator only, audited on session start and end).
+func (s *Server) ShellPod(w http.ResponseWriter, r *http.Request, me store.User) {
+	ns, name := r.PathValue("namespace"), r.PathValue("name")
+	if !checkWSOrigin(r) {
+		s.record(r, me, "pod_shell_refused", ns+"/"+name, store.ResultRefused, "cross-origin WebSocket")
+		writeError(w, http.StatusForbidden, "Requests from other sites are not allowed.")
+		return
+	}
+
+	q := r.URL.Query()
+	container := q.Get("container")
+	if !k3s.ValidName(ns) || !k3s.ValidName(name) || (container != "" && !k3s.ValidName(container)) {
+		writeError(w, http.StatusBadRequest, "invalid pod or container name")
+		return
+	}
+	cols, _ := strconv.Atoi(q.Get("cols"))
+	rows, _ := strconv.Atoi(q.Get("rows"))
+	cols, rows = k3s.ClampTermSize(cols, rows)
+
+	ws, err := acceptWS(w, r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	target := ns + "/" + name
+	if container != "" {
+		target += " (" + container + ")"
+	}
+	shell, err := s.mgr.StartPodShell(ctx, ns, name, container, cols, rows)
+	if err != nil {
+		s.record(r, me, "pod_shell_start", target, store.ResultFailed, err.Error())
+		ws.Close(1011, err.Error())
+		return
+	}
+
+	started := time.Now()
+	s.record(r, me, "pod_shell_start", target, store.ResultOK, "$ "+shell.Cmd)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	// PTY stdout -> browser binary frames.
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, 32*1024)
+		for {
+			n, rerr := shell.Read(buf)
+			if n > 0 {
+				if werr := ws.WriteBinary(buf[:n]); werr != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				ws.Close(1000, "shell exited")
+				return
+			}
+		}
+	}()
+
+	// Periodic ping keepalive so idle interactive shells stay open behind proxies.
+	pingStop := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingStop:
+				return
+			case <-ticker.C:
+				if err := ws.WritePing(); err != nil {
+					ws.Close(1001, "ping failed")
+					return
+				}
+			}
+		}
+	}()
+
+	// Browser input (binary) & resize JSON (text) -> PTY.
+	for {
+		op, data, rerr := ws.ReadMessage()
+		if rerr != nil {
+			break
+		}
+		switch op {
+		case wsOpBinary:
+			_, _ = shell.Write(data)
+		case wsOpText:
+			var msg struct {
+				Type string `json:"type"`
+				Cols int    `json:"cols"`
+				Rows int    `json:"rows"`
+			}
+			if json.Unmarshal(data, &msg) == nil && msg.Type == "resize" {
+				_ = shell.Resize(msg.Cols, msg.Rows)
+			}
+		}
+	}
+
+	close(pingStop)
+	ws.Close(1000, "")
+	shell.Close()
+	cancel()
+	wg.Wait()
+
+	s.record(r, me, "pod_shell_end", target, store.ResultOK,
+		fmt.Sprintf("duration=%s", time.Since(started).Round(time.Second)))
+}
+
 func (s *Server) DeletePod(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
 	out, err := s.mgr.DeletePod(&cmds, r.PathValue("namespace"), r.PathValue("name"))
@@ -439,4 +626,17 @@ func (s *Server) DeleteClaim(w http.ResponseWriter, r *http.Request) {
 	var cmds k3s.Commands
 	out, err := s.mgr.DeleteClaim(&cmds, r.PathValue("namespace"), r.PathValue("name"))
 	writeResult(w, out, cmds, err)
+}
+
+func (s *Server) Topology(w http.ResponseWriter, r *http.Request) {
+	var cmds k3s.Commands
+	topo, err := s.mgr.Topology(&cmds, r.URL.Query().Get("namespace"))
+	body := map[string]any{
+		"topology": topo,
+		"commands": commandsOf(cmds),
+	}
+	if err != nil {
+		body["error"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, body)
 }

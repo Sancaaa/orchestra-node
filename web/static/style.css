@@ -392,6 +392,47 @@ textarea.input { height: auto; padding: 8px 12px; font-family: var(--mono); font
 .settings-form { max-width: 560px; }
 .guardrail-list { margin: 8px 0 0; padding-left: 20px; }
 
+/* ------------------------------------------------- pod shell & topology (K10) */
+
+.pod-terminal {
+  height: 55vh; min-height: 300px; margin-top: 12px; padding: 8px;
+  border-radius: var(--radius); background: var(--terminal-bg); overflow: hidden;
+}
+
+.topo-board { position: relative; margin-top: 16px; overflow-x: auto; }
+.topo-wires { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+.topo-wire { fill: none; stroke: var(--border-hover); stroke-width: 1.5; opacity: 0.65; transition: opacity 0.12s, stroke 0.12s; }
+.topo-wire.is-bad { stroke: var(--warn); stroke-dasharray: 4 3; opacity: 0.9; }
+.topo-wire.is-active { stroke: var(--accent); stroke-width: 2.2; opacity: 1; }
+.topo-wire.is-dim { opacity: 0.12; }
+
+.topo-grid {
+  position: relative; z-index: 2;
+  display: grid; grid-template-columns: repeat(4, minmax(200px, 1fr));
+  gap: 32px; min-width: 820px; align-items: start;
+}
+.topo-col { display: flex; flex-direction: column; gap: 8px; }
+.topo-col-head {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+  color: var(--text-muted); padding-bottom: 4px; border-bottom: 1px solid var(--border);
+}
+.topo-empty { padding: 8px 0; }
+.topo-card {
+  display: block; width: 100%; padding: 10px 12px; text-align: left; cursor: pointer;
+  border: 1px solid var(--border-input); border-radius: var(--radius);
+  background: var(--bg); color: var(--text); font: inherit;
+  transition: opacity 0.12s, border-color 0.12s;
+}
+.topo-card:hover, .topo-card.is-focus { border-color: var(--accent); }
+.topo-card.is-warn { border-color: var(--warn); }
+.topo-card.is-bad { border-color: var(--danger); }
+.topo-card.is-dim { opacity: 0.3; }
+.topo-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.topo-card-head .dot { margin-right: 2px; top: 0; flex: none; }
+.topo-card-head .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topo-meta { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+
 /* ------------------------------------------------- show-command mode (OD-02) */
 
 /* Every command block has the class "cmd"; the Show commands toggle in Settings

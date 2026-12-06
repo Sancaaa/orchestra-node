@@ -110,6 +110,7 @@ const ICON_HISTORY = 'M4 2.5h8a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-9a
 const ICON_USERS = 'M6 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM2 13.5c0-2 1.8-3.5 4-3.5s4 1.5 4 3.5M10.5 3.5a2 2 0 1 1 0 4M11 10c1.8 0 3 1.2 3 3';
 const ICON_SETTINGS = 'M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4zM8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1';
 const ICON_CHEVRON = 'M6 4l4 4-4 4';
+const ICON_TOPOLOGY = 'M2.5 3.5h3.5v3H2.5zM10 2.5h3.5v3H10zM10 10.5h3.5v3H10zM6 5h2l2-1M8 5l2 7';
 
 // A button with a small picture in front of its label.
 function iconButton(label, pathData, className, onClick) {
@@ -244,13 +245,14 @@ async function fetchJSON(path) {
 // are separated by an empty line, and each has "event:" and one or more "data:" lines.
 //
 // onLine is called for each line of output. The result is {ok} or {ok: false, error}.
-async function streamTask(path, body, onLine) {
+async function streamTask(path, body, onLine, signal) {
   let resp;
   try {
     resp = await fetch(path, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}), signal,
     });
   } catch (err) {
+    if (err && err.name === 'AbortError') return { ok: true, aborted: true };
     return { ok: false, error: 'Cannot reach the server.' };
   }
   if (!resp.ok || !resp.body) {
@@ -269,6 +271,7 @@ async function streamTask(path, body, onLine) {
     try {
       chunk = await reader.read();
     } catch (err) {
+      if (signal && signal.aborted) return { ok: true, aborted: true };
       break;
     }
     if (chunk.done) break;
@@ -278,6 +281,7 @@ async function streamTask(path, body, onLine) {
     while ((end = buffer.indexOf('\n\n')) >= 0) {
       const frame = buffer.slice(0, end);
       buffer = buffer.slice(end + 2);
+      if (frame.startsWith(':')) continue;
       let event = 'message';
       const data = [];
       for (const line of frame.split('\n')) {
@@ -489,7 +493,7 @@ function resultDialog(title, result) {
 //   a string          an error to show, the dialog stays open
 //   an array of nodes success with a result to show (the join command)
 // keepOpen: on success the dialog stays open, for one that shows its own result.
-function openDialog({ title, body, submitLabel, cancelLabel = 'Cancel', danger = false, wide = false, keepOpen = false, onSubmit }) {
+function openDialog({ title, body, submitLabel, cancelLabel = 'Cancel', danger = false, wide = false, keepOpen = false, onSubmit, onClose }) {
   const heading = h('h2', { class: 'dialog-title' }, title);
   const error = h('div', { class: 'form-error', role: 'alert' });
   const submit = h('button', { class: danger ? 'btn btn-danger' : 'btn btn-primary', type: 'submit' }, submitLabel);
@@ -521,6 +525,7 @@ function openDialog({ title, body, submitLabel, cancelLabel = 'Cancel', danger =
   });
   // However it was closed, show the latest data.
   dlg.addEventListener('close', () => {
+    if (onClose) onClose();
     dlg.remove();
     refreshNow();
   });
@@ -1263,6 +1268,7 @@ function renderPods(d) {
         rowMenu([
           { label: 'Details', run: () => describeDialog('Pod ' + p.name, podURL(p) + '/describe') },
           ...(canOperate() ? [
+            { label: 'Shell…', run: () => shellDialog(p) },
             { label: 'Run a command…', run: () => execDialog(p) },
             { label: 'Delete…', danger: true, run: () => deletePodDialog(p) },
           ] : []),
@@ -1291,20 +1297,122 @@ function logsDialog(pod) {
   const tail = h('select', { class: 'input input-small', 'aria-label': 'Lines' },
     [100, 500, 2000].map((n) => h('option', { value: String(n) }, 'Last ' + n + ' lines')));
   const previous = h('input', { type: 'checkbox' });
+  const follow = h('input', { type: 'checkbox', checked: '' });
+  const autoScroll = h('input', { type: 'checkbox', checked: '' });
+  const pauseBtn = button('Pause', 'btn btn-small', () => togglePause());
+  const statusEl = h('span', { class: 'sub' });
   const ran = h('div');
   const log = h('pre', { class: 'log' });
 
-  const load = async () => {
-    log.textContent = 'Loading…';
-    const query = new URLSearchParams({ container: container.value, tail: tail.value, previous: previous.checked ? 'true' : 'false' });
-    const result = await api('GET', podURL(pod) + '/logs?' + query);
-    ran.replaceChildren(ranBlock(result) || '');
-    log.textContent = result.ok ? (result.data.output || '(the log is empty)') : result.data.error;
-    log.scrollTop = log.scrollHeight;
+  let controller = null;
+  let paused = false;
+  let lines = [];
+  let pending = [];
+  const MAX_LINES = 5000;
+
+  const updatePauseLabel = () => {
+    pauseBtn.textContent = paused
+      ? 'Resume' + (pending.length ? ' (' + pending.length + ')' : '')
+      : 'Pause';
   };
+
+  const renderLines = () => {
+    log.textContent = lines.length ? lines.join('\n') : '(waiting for log output…)';
+    if (autoScroll.checked) log.scrollTop = log.scrollHeight;
+  };
+
+  const appendLine = (line) => {
+    if (paused) {
+      pending.push(line);
+      if (pending.length > MAX_LINES) pending.shift();
+      updatePauseLabel();
+      return;
+    }
+    lines.push(line);
+    if (lines.length > MAX_LINES) lines.shift();
+    renderLines();
+  };
+
+  const togglePause = () => {
+    paused = !paused;
+    if (!paused && pending.length > 0) {
+      lines = lines.concat(pending).slice(-MAX_LINES);
+      pending = [];
+      renderLines();
+    }
+    updatePauseLabel();
+    statusEl.textContent = paused ? 'Paused' : (controller ? 'Streaming…' : 'Stopped');
+  };
+
+  const stopStream = () => {
+    if (controller) {
+      controller.abort();
+      controller = null;
+    }
+  };
+
+  const load = async () => {
+    stopStream();
+    paused = false;
+    lines = [];
+    pending = [];
+    updatePauseLabel();
+
+    if (previous.checked) {
+      follow.checked = false;
+      follow.disabled = true;
+    } else {
+      follow.disabled = false;
+    }
+
+    if (!follow.checked) {
+      pauseBtn.hidden = true;
+      statusEl.textContent = '';
+      log.textContent = 'Loading…';
+      const query = new URLSearchParams({ container: container.value, tail: tail.value, previous: previous.checked ? 'true' : 'false' });
+      const result = await api('GET', podURL(pod) + '/logs?' + query);
+      ran.replaceChildren(ranBlock(result) || '');
+      log.textContent = result.ok ? (result.data.output || '(the log is empty)') : result.data.error;
+      if (autoScroll.checked) log.scrollTop = log.scrollHeight;
+      return;
+    }
+
+    pauseBtn.hidden = false;
+    log.textContent = '';
+    const args = ['kubectl logs ' + pod.name + ' -n ' + pod.namespace + ' --tail=' + tail.value + (container.value ? ' -c ' + container.value : '') + ' -f'];
+    ran.replaceChildren(commandsBlock('Ran', args) || '');
+
+    const mine = new AbortController();
+    controller = mine;
+    statusEl.textContent = 'Streaming…';
+
+    const result = await streamTask(podURL(pod) + '/logs/stream', {
+      container: container.value,
+      tail: Number(tail.value) || 200,
+      follow: true,
+      previous: false,
+    }, (line) => {
+      if (controller !== mine) return;
+      if (line.startsWith('$ ')) return;
+      appendLine(line);
+    }, mine.signal);
+
+    if (controller !== mine) return;
+    controller = null;
+    if (!result.aborted) {
+      statusEl.textContent = result.ok ? 'Stream ended.' : result.error;
+      if (lines.length === 0 && !result.ok) {
+        log.textContent = result.error;
+      } else if (lines.length === 0) {
+        log.textContent = '(the log is empty)';
+      }
+    }
+  };
+
   container.addEventListener('change', load);
   tail.addEventListener('change', load);
   previous.addEventListener('change', load);
+  follow.addEventListener('change', load);
 
   openDialog({
     title: 'Logs of ' + pod.name,
@@ -1312,17 +1420,144 @@ function logsDialog(pod) {
     body: [
       h('div', { class: 'log-controls' },
         container, tail,
+        check(follow, 'Follow live'),
         check(previous, 'Before the last restart'),
-        iconButton('Refresh', ICON_REFRESH, 'btn btn-small', load)),
+        check(autoScroll, 'Auto-scroll'),
+        pauseBtn,
+        iconButton('Restart', ICON_REFRESH, 'btn btn-small', load),
+        statusEl),
       ran,
       log,
-      h('p', { class: 'sub cmd' }, 'To follow the log live in a terminal, add -f.'),
     ],
     submitLabel: 'Close',
     cancelLabel: null,
+    onClose: stopStream,
     onSubmit: async () => null,
   });
   load();
+}
+
+function shellDialog(pod) {
+  const several = pod.containers.length > 1;
+  const container = h('select', { class: 'input input-small', 'aria-label': 'Container', hidden: several ? null : '' },
+    pod.containers.map((c) => h('option', { value: c }, c)));
+  const statusEl = h('span', { class: 'sub' }, 'Connecting…');
+  const reconnect = button('Reconnect', 'btn btn-small', () => connect());
+  reconnect.hidden = true;
+  const termBox = h('div', { class: 'pod-terminal' });
+  const cmdPreview = h('div');
+
+  const updateCmd = () => {
+    const c = several ? container.value : '';
+    cmdPreview.replaceChildren(commandsBlock('By hand', [
+      'kubectl exec -it ' + pod.name + ' -n ' + pod.namespace + (c ? ' -c ' + c : '') + ' -- sh',
+    ]) || '');
+  };
+  updateCmd();
+
+  let term = null;
+  let fit = null;
+  let observer = null;
+  let ws = null;
+  let disposed = false;
+
+  const closeWS = () => {
+    if (ws) {
+      ws.onclose = null;
+      ws.onmessage = null;
+      ws.close(1000);
+      ws = null;
+    }
+  };
+
+  const connect = () => {
+    closeWS();
+    if (disposed || !term) return;
+    reconnect.hidden = true;
+    statusEl.textContent = 'Connecting…';
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const qs = new URLSearchParams({
+      cols: String(term.cols || 80),
+      rows: String(term.rows || 24),
+    });
+    if (several && container.value) qs.set('container', container.value);
+    const sock = new WebSocket(proto + '//' + location.host + podURL(pod) + '/shell?' + qs);
+    sock.binaryType = 'arraybuffer';
+    ws = sock;
+
+    sock.onopen = () => {
+      if (ws !== sock || disposed) return;
+      statusEl.textContent = 'Connected';
+      term.focus();
+    };
+    sock.onmessage = (event) => {
+      if (ws !== sock || disposed) return;
+      if (event.data instanceof ArrayBuffer) term.write(new Uint8Array(event.data));
+    };
+    sock.onclose = (event) => {
+      if (ws !== sock || disposed) return;
+      const reason = event.reason ? ': ' + event.reason : '';
+      term.write('\r\n[session closed' + reason + ']\r\n');
+      statusEl.textContent = 'Disconnected';
+      reconnect.hidden = false;
+    };
+  };
+
+  container.addEventListener('change', () => {
+    updateCmd();
+    if (term) term.clear();
+    connect();
+  });
+
+  openDialog({
+    title: 'Shell in ' + pod.name,
+    wide: true,
+    body: [
+      h('div', { class: 'log-controls' }, container, statusEl, reconnect),
+      termBox,
+      cmdPreview,
+    ],
+    submitLabel: 'Close',
+    cancelLabel: null,
+    onClose: () => {
+      disposed = true;
+      if (observer) observer.disconnect();
+      closeWS();
+      if (term) term.dispose();
+    },
+    onSubmit: async () => null,
+  });
+
+  queueMicrotask(() => {
+    if (disposed) return;
+    if (!window.Terminal || !window.FitAddon) {
+      termBox.replaceChildren(h('div', { class: 'notice' }, 'xterm.js assets are missing.'));
+      statusEl.textContent = 'Unavailable';
+      return;
+    }
+    const style = getComputedStyle(document.documentElement);
+    term = new Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: style.getPropertyValue('--mono'),
+      scrollback: 5000,
+      theme: { background: style.getPropertyValue('--terminal-bg').trim() },
+    });
+    fit = new FitAddon.FitAddon();
+    term.loadAddon(fit);
+    term.open(termBox);
+    fit.fit();
+
+    const encoder = new TextEncoder();
+    const live = () => ws !== null && ws.readyState === WebSocket.OPEN;
+    term.onData((data) => { if (live()) ws.send(encoder.encode(data)); });
+    term.onBinary((data) => { if (live()) ws.send(Uint8Array.from(data, (c) => c.charCodeAt(0))); });
+    term.onResize(({ cols, rows }) => { if (live()) ws.send(JSON.stringify({ type: 'resize', cols, rows })); });
+
+    observer = new ResizeObserver(() => { if (fit && !disposed) fit.fit(); });
+    observer.observe(termBox);
+    connect();
+  });
 }
 
 // One command inside the pod, like `kubectl exec ... -- <command>`, without an
@@ -2061,6 +2296,7 @@ function navStructure() {
         id: 'resources',
         label: 'Resources',
         items: [
+          { href: '#/topology', label: 'Topology', icon: ICON_TOPOLOGY },
           { href: '#/network', label: 'Network', icon: ICON_NETWORK },
           { href: '#/config', label: 'Config', icon: ICON_CONFIG },
           { href: '#/storage', label: 'Storage', icon: ICON_STORAGE },
@@ -2321,6 +2557,7 @@ const routes = [
   { pattern: /^#\/nodes$/, load: loadNodes, render: renderNodes, nav: '#/nodes', title: 'Nodes' },
   { pattern: /^#\/workloads$/, load: loadWorkloads, render: renderWorkloads, nav: '#/workloads', title: 'Workloads' },
   { pattern: /^#\/pods$/, load: loadPods, render: renderPods, nav: '#/pods', title: 'Pods' },
+  { pattern: /^#\/topology$/, load: () => loadTopology(), render: (d) => renderTopology(d), nav: '#/topology', title: 'Topology' },
   { pattern: /^#\/network$/, load: loadNetwork, render: renderNetwork, nav: '#/network', title: 'Network' },
   { pattern: /^#\/namespaces$/, load: loadNamespaces, render: renderNamespaces, nav: '#/namespaces', title: 'Namespaces' },
   { pattern: /^#\/deploy$/, load: () => loadDeploy(), render: (d) => renderDeploy(d), nav: '#/deploy', title: 'Deploy', static: true },

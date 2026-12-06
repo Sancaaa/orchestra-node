@@ -72,3 +72,11 @@ func (s *sseWriter) finish(err error) {
 	}
 	s.flusher.Flush()
 }
+
+// comment writes an SSE comment line (ignored by clients, prevents idle proxy timeouts).
+func (s *sseWriter) comment(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintf(s.w, ": %s\n\n", text)
+	s.flusher.Flush()
+}

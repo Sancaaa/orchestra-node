@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -255,4 +256,66 @@ spec:
 
 	// Deleting a completed/failed Job works for operator.
 	want(t, a.do(http.MethodDelete, "/api/workloads/default/job/done-job", operator, nil), http.StatusOK)
+}
+
+func TestStreamingLogsPodShellAuthAndTopologyWithStub(t *testing.T) {
+	kubetest.Install(t, []kubetest.Rule{
+		{Match: []string{"logs", "web-1"}, Stdout: "booting\nready\n"},
+		{Match: []string{"get", "ingresses,services,endpoints,deployments,statefulsets,daemonsets,pods,pvc"}, Stdout: `{"items":[
+			{"kind":"Service","metadata":{"name":"web-svc","namespace":"default"},"spec":{"type":"ClusterIP","ports":[{"port":80}]}},
+			{"kind":"Pod","metadata":{"name":"web-1","namespace":"default"},"spec":{"nodeName":"n1","containers":[{"name":"web"}]},"status":{"phase":"Running","containerStatuses":[{"ready":true}]}}
+		]}`},
+	})
+	a := newTestApp(t)
+	_, viewer := a.user("viewer", store.RoleViewer)
+	_, operator := a.user("operator", store.RoleOperator)
+
+	// Streaming pod logs via POST SSE returns text/event-stream, X-Accel-Buffering: no, and log lines.
+	streamRec := a.do(http.MethodPost, "/api/pods/default/web-1/logs/stream", viewer, map[string]any{
+		"tail":     100,
+		"follow":   true,
+		"previous": false,
+	})
+	want(t, streamRec, http.StatusOK)
+	if ct := streamRec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Errorf("Content-Type = %q, want text/event-stream", ct)
+	}
+	if buf := streamRec.Header().Get("X-Accel-Buffering"); buf != "no" {
+		t.Errorf("X-Accel-Buffering = %q, want no", buf)
+	}
+	body := streamRec.Body.String()
+	if !strings.Contains(body, "data: booting") || !strings.Contains(body, "event: done") {
+		t.Fatalf("unexpected SSE stream body:\n%s", body)
+	}
+
+	// Pod shell RBAC & Origin enforcement: viewer gets 403, cross-origin operator gets 403 + History refusal.
+	want(t, a.do(http.MethodGet, "/api/pods/default/web-1/shell", viewer, nil), http.StatusForbidden)
+	req := httptest.NewRequest(http.MethodGet, "/api/pods/default/web-1/shell", nil)
+	req.Host = testHost
+	req.Header.Set("Origin", "http://evil.example")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.AddCookie(operator)
+	wsRec := httptest.NewRecorder()
+	a.handler.ServeHTTP(wsRec, req)
+	want(t, wsRec, http.StatusForbidden)
+	if !a.has("pod_shell_refused", store.ResultRefused) {
+		t.Error("expected cross-origin shell attempt to be recorded in History")
+	}
+
+	// Topology endpoint works for viewer and returns structured topology + commands.
+	topoRec := a.do(http.MethodGet, "/api/topology?namespace=default", viewer, nil)
+	want(t, topoRec, http.StatusOK)
+	var topoResp struct {
+		Topology struct {
+			Services []map[string]any `json:"services"`
+			Pods     []map[string]any `json:"pods"`
+		} `json:"topology"`
+		Commands []string `json:"commands"`
+	}
+	if err := json.Unmarshal(topoRec.Body.Bytes(), &topoResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(topoResp.Topology.Services) != 1 || len(topoResp.Topology.Pods) != 1 || len(topoResp.Commands) != 1 {
+		t.Fatalf("unexpected topology response: %+v", topoResp)
+	}
 }

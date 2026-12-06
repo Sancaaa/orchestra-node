@@ -1,7 +1,9 @@
 package k3s
 
 import (
+	"context"
 	"errors"
+	"io"
 	"sort"
 	"strconv"
 	"strings"
@@ -164,27 +166,47 @@ func (m *Manager) DescribePod(cmds *Commands, namespace, name string) (string, e
 	return kubectl(cmds, "describe", "pod", name, "-n", namespace)
 }
 
-// PodLogs returns the last lines of a pod's log. previous asks for the log of
-// the container that ran before the last restart, which is where the reason for
-// a crash is.
-func (m *Manager) PodLogs(cmds *Commands, namespace, name, container string, tail int, previous bool) (string, error) {
+func podLogArgs(namespace, name, container string, tail int, follow, previous bool) ([]string, error) {
 	if !ValidName(namespace) || !ValidName(name) {
-		return "", errInvalidName
+		return nil, errInvalidName
 	}
 	if tail < 1 || tail > 5000 {
-		return "", errors.New("tail must be between 1 and 5000 lines")
+		return nil, errors.New("tail must be between 1 and 5000 lines")
 	}
 	args := []string{"logs", name, "-n", namespace, "--tail=" + strconv.Itoa(tail)}
 	if container != "" {
 		if !ValidName(container) {
-			return "", errInvalidName
+			return nil, errInvalidName
 		}
 		args = append(args, "-c", container)
 	}
 	if previous {
 		args = append(args, "--previous")
+	} else if follow {
+		args = append(args, "-f")
+	}
+	return args, nil
+}
+
+// PodLogs returns the last lines of a pod's log. previous asks for the log of
+// the container that ran before the last restart, which is where the reason for
+// a crash is.
+func (m *Manager) PodLogs(cmds *Commands, namespace, name, container string, tail int, previous bool) (string, error) {
+	args, err := podLogArgs(namespace, name, container, tail, false, previous)
+	if err != nil {
+		return "", err
 	}
 	return kubectl(cmds, args...)
+}
+
+// StreamPodLogs streams container logs (`kubectl logs -f` when follow && !previous)
+// to w until ctx finishes or the stream ends.
+func (m *Manager) StreamPodLogs(ctx context.Context, namespace, name, container string, tail int, follow, previous bool, w io.Writer) error {
+	args, err := podLogArgs(namespace, name, container, tail, follow, previous)
+	if err != nil {
+		return err
+	}
+	return kubectlStreamCtx(ctx, w, args...)
 }
 
 // DeletePod removes one pod. If a Deployment owns it, a new one is started,

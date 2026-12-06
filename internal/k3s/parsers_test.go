@@ -386,3 +386,74 @@ func TestDiffAndTriggerCronJobWithStub(t *testing.T) {
 	}
 	_ = stub
 }
+
+func TestTopologyParserWithStub(t *testing.T) {
+	const fixtureTopologyJSON = `{"items":[
+		{
+			"kind":"Ingress",
+			"metadata":{"name":"web-ing","namespace":"apps"},
+			"spec":{"rules":[{"host":"app.example.com","http":{"paths":[{"backend":{"service":{"name":"web-svc"}}}]}}]}
+		},
+		{
+			"kind":"Service",
+			"metadata":{"name":"web-svc","namespace":"apps"},
+			"spec":{"type":"ClusterIP","selector":{"app":"web"},"ports":[{"port":80,"protocol":"TCP"}]}
+		},
+		{
+			"kind":"Endpoints",
+			"metadata":{"name":"web-svc","namespace":"apps"},
+			"subsets":[
+				{"addresses":[{"targetRef":{"kind":"Pod","name":"web-abc-1"}}],"notReadyAddresses":[{"targetRef":{"kind":"Pod","name":"web-abc-2"}}]}
+			]
+		},
+		{
+			"kind":"Deployment",
+			"metadata":{"name":"web","namespace":"apps","creationTimestamp":"2026-12-01T00:00:00Z"},
+			"spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},"template":{"spec":{"containers":[{"name":"web","image":"nginx:1.27"}]}}},
+			"status":{"readyReplicas":1}
+		},
+		{
+			"kind":"Pod",
+			"metadata":{"name":"web-abc-1","namespace":"apps","labels":{"app":"web"},"ownerReferences":[{"kind":"ReplicaSet","name":"web-abc"}]},
+			"spec":{"nodeName":"vps-1","containers":[{"name":"web"}],"volumes":[{"persistentVolumeClaim":{"claimName":"web-data"}}]},
+			"status":{"phase":"Running","podIP":"10.42.0.10","containerStatuses":[{"ready":true}]}
+		},
+		{
+			"kind":"Pod",
+			"metadata":{"name":"web-abc-2","namespace":"apps","labels":{"app":"web"},"ownerReferences":[{"kind":"ReplicaSet","name":"web-abc"}]},
+			"spec":{"nodeName":"vps-1","containers":[{"name":"web"}]},
+			"status":{"phase":"Running","podIP":"10.42.0.11","containerStatuses":[{"ready":false}]}
+		},
+		{
+			"kind":"PersistentVolumeClaim",
+			"metadata":{"name":"web-data","namespace":"apps"},
+			"spec":{"storageClassName":"local-path","resources":{"requests":{"storage":"1Gi"}}},
+			"status":{"phase":"Bound","capacity":{"storage":"1Gi"}}
+		}
+	]}`
+
+	kubetest.Install(t, []kubetest.Rule{
+		{Match: []string{"get", "ingresses,services,endpoints,deployments,statefulsets,daemonsets,pods,pvc"}, Stdout: fixtureTopologyJSON},
+	})
+	mgr := NewManager(t.TempDir())
+	var cmds Commands
+	topo, err := mgr.Topology(&cmds, "apps")
+	if err != nil {
+		t.Fatalf("Topology: %v", err)
+	}
+	if len(topo.Ingresses) != 1 || topo.Ingresses[0].Services[0] != "web-svc" {
+		t.Fatalf("unexpected ingresses: %+v", topo.Ingresses)
+	}
+	if len(topo.Services) != 1 || topo.Services[0].ReadyEndpoints != 1 || topo.Services[0].NotReadyEndpoints != 1 || len(topo.Services[0].Pods) != 2 {
+		t.Fatalf("unexpected services: %+v", topo.Services)
+	}
+	if len(topo.Workloads) != 1 || len(topo.Workloads[0].Pods) != 2 {
+		t.Fatalf("unexpected workloads: %+v", topo.Workloads)
+	}
+	if len(topo.Pods) != 2 || len(topo.Pods[0].Claims) != 1 || topo.Pods[0].Claims[0] != "web-data" {
+		t.Fatalf("unexpected pods: %+v", topo.Pods)
+	}
+	if len(topo.Claims) != 1 || topo.Claims[0].Status != "Bound" {
+		t.Fatalf("unexpected claims: %+v", topo.Claims)
+	}
+}

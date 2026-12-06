@@ -142,6 +142,8 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/pods", action: ActionView, handle: s.audited(s.Pods)},
 		{pattern: "GET /api/pods/{namespace}/{name}/describe", action: ActionView, handle: s.audited(s.DescribePod)},
 		{pattern: "GET /api/pods/{namespace}/{name}/logs", action: ActionView, handle: s.audited(s.PodLogs)},
+		{pattern: "POST /api/pods/{namespace}/{name}/logs/stream", action: ActionView, handle: s.audited(s.PodLogsStream)},
+		{pattern: "GET /api/pods/{namespace}/{name}/shell", action: ActionOperate, handle: s.ShellPod},
 		{pattern: "DELETE /api/pods/{namespace}/{name}", action: ActionOperate, handle: s.audited(s.DeletePod)},
 		{pattern: "POST /api/pods/{namespace}/{name}/exec", action: ActionOperate, handle: s.audited(s.ExecPod)},
 
@@ -154,11 +156,12 @@ func (s *Server) routes() []route {
 		{pattern: "POST /api/secrets", action: ActionOperate, handle: s.audited(s.CreateSecret)},
 		{pattern: "DELETE /api/secrets/{namespace}/{name}", action: ActionOperate, handle: s.audited(s.DeleteSecret)},
 
-		// Network, Storage, Events.
+		// Network, Storage, Topology, Events.
 		{pattern: "GET /api/services", action: ActionView, handle: s.audited(s.Services)},
 		{pattern: "GET /api/ingresses", action: ActionView, handle: s.audited(s.Ingresses)},
 		{pattern: "GET /api/storage", action: ActionView, handle: s.audited(s.Storage)},
 		{pattern: "DELETE /api/storage/{namespace}/{name}", action: ActionOperate, handle: s.audited(s.DeleteClaim)},
+		{pattern: "GET /api/topology", action: ActionView, handle: s.audited(s.Topology)},
 		{pattern: "GET /api/events", action: ActionView, handle: s.audited(s.Events)},
 
 		// Everything else under /api: a person who is not logged in gets the same
