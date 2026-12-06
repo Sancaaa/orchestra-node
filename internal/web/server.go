@@ -135,6 +135,7 @@ func (s *Server) routes() []route {
 		{pattern: "GET /api/workloads/{namespace}/{kind}/{name}/history", action: ActionView, handle: s.audited(s.WorkloadHistory)},
 		{pattern: "POST /api/workloads/{namespace}/{kind}/{name}/undo", action: ActionOperate, handle: s.audited(s.UndoWorkload)},
 		{pattern: "POST /api/workloads/{namespace}/{kind}/{name}/image", action: ActionOperate, handle: s.audited(s.SetImage)},
+		{pattern: "POST /api/workloads/{namespace}/cronjob/{name}/trigger", action: ActionOperate, handle: s.audited(s.TriggerCronJob)},
 		{pattern: "POST /api/apply", action: ActionOperate, handle: s.audited(s.Apply)},
 
 		// Pods.

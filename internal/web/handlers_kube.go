@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"orchestra-node/internal/k3s"
 )
@@ -178,19 +179,105 @@ func (s *Server) SetImage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Apply is `kubectl apply` for a manifest from the Deploy page. dry_run asks the
-// cluster to check it without changing anything.
+func (s *Server) TriggerCronJob(w http.ResponseWriter, r *http.Request) {
+	var cmds k3s.Commands
+	out, err := s.mgr.TriggerCronJob(&cmds, r.PathValue("namespace"), r.PathValue("name"))
+	writeResult(w, out, cmds, err)
+}
+
+func allWarningsAcked(want, got []string) bool {
+	if len(want) == 0 {
+		return true
+	}
+	seen := make(map[string]bool, len(got))
+	for _, w := range got {
+		seen[w] = true
+	}
+	for _, item := range want {
+		if !seen[item] {
+			return false
+		}
+	}
+	return true
+}
+
+// Apply handles manifest validation (--dry-run=server), diff preview (kubectl diff),
+// and applying with Manifest Guardrails confirmation and History auditing (K9).
 func (s *Server) Apply(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		YAML   string `json:"yaml"`
-		DryRun bool   `json:"dry_run"`
+		YAML                 string   `json:"yaml"`
+		DryRun               bool     `json:"dry_run"`
+		Diff                 bool     `json:"diff"`
+		AcknowledgedWarnings []string `json:"acknowledged_warnings"`
 	}
 	if !readBody(w, r, &req) {
 		return
 	}
+
+	check := k3s.CheckManifest(req.YAML)
+	if check.Status == k3s.GuardrailBlocked {
+		msg := strings.Join(check.Items, " ")
+		auditDetail(w, msg)
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error":      msg,
+			"guardrails": check,
+			"commands":   []string{},
+		})
+		return
+	}
+
 	var cmds k3s.Commands
+	if req.Diff {
+		out, changed, err := s.mgr.Diff(&cmds, req.YAML)
+		auditCommands(w, cmds)
+		if err != nil {
+			auditDetail(w, err.Error())
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error":      err.Error(),
+				"commands":   commandsOf(cmds),
+				"guardrails": check,
+			})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"output":      out,
+			"has_changes": changed,
+			"commands":    commandsOf(cmds),
+			"guardrails":  check,
+		})
+		return
+	}
+
+	if !req.DryRun && check.Status == k3s.GuardrailWarning && !allWarningsAcked(check.Items, req.AcknowledgedWarnings) {
+		msg := "Confirm the guardrail warnings before deploying this manifest."
+		auditDetail(w, msg)
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error":      msg,
+			"guardrails": check,
+			"commands":   []string{},
+		})
+		return
+	}
+
 	out, err := s.mgr.Apply(&cmds, req.YAML, req.DryRun)
-	writeResult(w, out, cmds, err)
+	auditCommands(w, cmds)
+	if err != nil {
+		auditDetail(w, err.Error())
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error":      err.Error(),
+			"commands":   commandsOf(cmds),
+			"guardrails": check,
+		})
+		return
+	}
+	if !req.DryRun && check.Status == k3s.GuardrailWarning {
+		auditDetail(w, "acknowledged warnings: "+strings.Join(check.Items, "; "))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"output":     out,
+		"commands":   commandsOf(cmds),
+		"guardrails": check,
+	})
 }
 
 // ------------------------------------------------------------- pods

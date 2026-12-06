@@ -152,3 +152,107 @@ func TestSingleTaskLockReturns409Conflict(t *testing.T) {
 		t.Fatalf("first task status: got %d, want 200", firstCode)
 	}
 }
+
+func TestDeployGuardrailsDiffAndCronJobWithStub(t *testing.T) {
+	kubetest.Install(t, []kubetest.Rule{
+		{Match: []string{"diff", "-f", "-"}, Stdout: "--- live\n+++ proposed\n+ image: nginx:latest\n", ExitCode: 1},
+		{Match: []string{"apply", "-f", "-"}, Stdout: "deployment.apps/risky configured\n"},
+		{Match: []string{"create", "job"}, Stdout: "job.batch/nightly-manual-1 created\n"},
+		{Match: []string{"delete", "job/done-job"}, Stdout: "job.batch \"done-job\" deleted\n"},
+	})
+	a := newTestApp(t)
+	_, viewer := a.user("viewer", store.RoleViewer)
+	_, operator := a.user("operator", store.RoleOperator)
+
+	riskyYAML := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: risky
+spec:
+  template:
+    spec:
+      hostNetwork: true
+      containers:
+      - name: web
+        image: nginx:latest
+        securityContext:
+          privileged: true
+`
+
+	// Blocked manifest is refused before kubectl runs.
+	badRec := a.do(http.MethodPost, "/api/apply", operator, map[string]any{
+		"yaml":    "metadata:\n  name: missing-kind\n",
+		"dry_run": false,
+	})
+	want(t, badRec, http.StatusBadRequest)
+	var badBody struct {
+		Guardrails struct {
+			Status string   `json:"status"`
+			Items  []string `json:"items"`
+		} `json:"guardrails"`
+	}
+	if err := json.Unmarshal(badRec.Body.Bytes(), &badBody); err != nil || badBody.Guardrails.Status != "blocked" {
+		t.Fatalf("expected blocked guardrails, got %s (%v)", badRec.Body.String(), err)
+	}
+
+	// Diff preview returns kubectl diff output plus structured guardrail warnings.
+	diffRec := a.do(http.MethodPost, "/api/apply", operator, map[string]any{
+		"yaml": riskyYAML,
+		"diff": true,
+	})
+	want(t, diffRec, http.StatusOK)
+	var diffBody struct {
+		Output     string   `json:"output"`
+		HasChanges bool     `json:"has_changes"`
+		Commands   []string `json:"commands"`
+		Guardrails struct {
+			Status string   `json:"status"`
+			Items  []string `json:"items"`
+		} `json:"guardrails"`
+	}
+	if err := json.Unmarshal(diffRec.Body.Bytes(), &diffBody); err != nil {
+		t.Fatal(err)
+	}
+	if !diffBody.HasChanges || !strings.Contains(diffBody.Output, "+ image: nginx:latest") || diffBody.Guardrails.Status != "warning" {
+		t.Fatalf("unexpected diff response: %+v", diffBody)
+	}
+
+	// Applying without acknowledging guardrail warnings is refused with 400 and warning items.
+	unacked := a.do(http.MethodPost, "/api/apply", operator, map[string]any{
+		"yaml":    riskyYAML,
+		"dry_run": false,
+	})
+	want(t, unacked, http.StatusBadRequest)
+	var warnBody struct {
+		Guardrails struct {
+			Status string   `json:"status"`
+			Items  []string `json:"items"`
+		} `json:"guardrails"`
+	}
+	if err := json.Unmarshal(unacked.Body.Bytes(), &warnBody); err != nil || warnBody.Guardrails.Status != "warning" || len(warnBody.Guardrails.Items) == 0 {
+		t.Fatalf("expected warning guardrails, got %s (%v)", unacked.Body.String(), err)
+	}
+
+	// Applying with acknowledged_warnings succeeds and records acknowledged warnings in History.
+	acked := a.do(http.MethodPost, "/api/apply", operator, map[string]any{
+		"yaml":                  riskyYAML,
+		"dry_run":               false,
+		"acknowledged_warnings": warnBody.Guardrails.Items,
+	})
+	want(t, acked, http.StatusOK)
+	ev, ok := a.find("POST /api/apply")
+	if !ok || ev.Result != store.ResultOK || !strings.Contains(ev.Detail, "acknowledged warnings:") || !strings.Contains(ev.Detail, "$ kubectl apply -f -") {
+		t.Fatalf("History line missing acknowledged warnings or command: %+v (found=%v)", ev, ok)
+	}
+
+	// CronJob trigger respects RBAC and runs create job --from=cronjob/...
+	want(t, a.do(http.MethodPost, "/api/workloads/default/cronjob/nightly/trigger", viewer, nil), http.StatusForbidden)
+	trigRec := a.do(http.MethodPost, "/api/workloads/default/cronjob/nightly/trigger", operator, nil)
+	want(t, trigRec, http.StatusOK)
+	if !strings.Contains(trigRec.Body.String(), "nightly-manual-1 created") {
+		t.Fatalf("unexpected trigger response: %s", trigRec.Body.String())
+	}
+
+	// Deleting a completed/failed Job works for operator.
+	want(t, a.do(http.MethodDelete, "/api/workloads/default/job/done-job", operator, nil), http.StatusOK)
+}

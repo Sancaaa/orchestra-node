@@ -2,7 +2,7 @@
 
 Self-hosted web dashboard for managing a **k3s** cluster directly from its control-plane node. Built as a single static `CGO_ENABLED=0` Go binary with pure-Go SQLite and an embedded zero-build web UI, wrapping `kubectl`, `k3s`, `systemctl`, and `/etc/rancher/k3s`—with **Show-command mode** surfacing the exact `kubectl` and system commands behind every view and action.
 
-> **Roadmap status:** K0–K8 are complete (including live VPS verification of K1–K6 and the K8 `orchestra-node` rename, Settings/sidebar cleanup, and frontend modularization). Next is **K9–K11** (Kubernetes expansion). See [docs/roadmap.md](docs/roadmap.md).
+> **Roadmap status:** K0–K9 are complete (including live VPS verification of K1–K6, K8 `orchestra-node` rename/cleanup, and K9 Deploy guardrails, `kubectl diff`, and Jobs/CronJobs). Next is **K10–K11** (live observability and cluster operations). See [docs/roadmap.md](docs/roadmap.md).
 
 ```
 Browser ──HTTPS + POST SSE──► Caddy ──HTTP──► orchestra-node (SQLite) ──► kubectl / k3s / systemctl

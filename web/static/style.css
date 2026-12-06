@@ -390,6 +390,7 @@ textarea.input { height: auto; padding: 8px 12px; font-family: var(--mono); font
 }
 
 .settings-form { max-width: 560px; }
+.guardrail-list { margin: 8px 0 0; padding-left: 20px; }
 
 /* ------------------------------------------------- show-command mode (OD-02) */
 

@@ -150,12 +150,9 @@ func cleanError(text string) string {
 	return strings.Join(keep, "\n")
 }
 
-// kubectlRun runs kubectl and returns what it printed. On failure the error is
-// kubectl's own message, which is already the most useful thing to show. The
-// command is recorded before it runs, so a command that failed is shown too.
-func kubectlRun(cmds *Commands, timeout time.Duration, stdin string, args ...string) (string, error) {
+func kubectlRunCode(cmds *Commands, timeout time.Duration, stdin string, args ...string) (stdoutText, stderrText string, exitCode int, err error) {
 	if err := checkKubeconfig(); err != nil {
-		return "", err
+		return "", "", 0, err
 	}
 	line := kubectlLine(args)
 	if stdin != "" {
@@ -176,21 +173,39 @@ func kubectlRun(cmds *Commands, timeout time.Duration, stdin string, args ...str
 
 	if err := cmd.Run(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
-			return "", errors.New("kubectl was not found: install k3s first")
+			return "", "", 0, errors.New("kubectl was not found: install k3s first")
 		}
 		if ctx.Err() == context.DeadlineExceeded {
-			return stdout.String(), errors.New("kubectl did not answer in time")
+			return stdout.String(), stderr.String(), 0, errors.New("kubectl did not answer in time")
 		}
-		message := cleanError(stderr.String())
-		if message == "" {
-			message = strings.TrimSpace(stdout.String())
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return stdout.String(), stderr.String(), exit.ExitCode(), nil
 		}
-		if message == "" {
-			message = err.Error()
-		}
-		return stdout.String(), errors.New(message)
+		return stdout.String(), stderr.String(), 0, err
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return stdout.String(), stderr.String(), 0, nil
+}
+
+// kubectlRun runs kubectl and returns what it printed. On failure the error is
+// kubectl's own message, which is already the most useful thing to show. The
+// command is recorded before it runs, so a command that failed is shown too.
+func kubectlRun(cmds *Commands, timeout time.Duration, stdin string, args ...string) (string, error) {
+	stdout, stderr, code, err := kubectlRunCode(cmds, timeout, stdin, args...)
+	if err != nil {
+		return stdout, err
+	}
+	if code != 0 {
+		message := cleanError(stderr)
+		if message == "" {
+			message = strings.TrimSpace(stdout)
+		}
+		if message == "" {
+			message = fmt.Sprintf("exit status %d", code)
+		}
+		return stdout, errors.New(message)
+	}
+	return strings.TrimSpace(stdout), nil
 }
 
 func kubectl(cmds *Commands, args ...string) (string, error) {

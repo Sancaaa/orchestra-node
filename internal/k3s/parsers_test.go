@@ -52,6 +52,18 @@ const (
 			"metadata":{"name":"agent","namespace":"kube-system","creationTimestamp":"2026-11-20T08:00:00Z"},
 			"spec":{"template":{"spec":{"containers":[{"name":"agent","image":"busybox:1.36"}]}}},
 			"status":{"desiredNumberScheduled":2,"numberReady":1}
+		},
+		{
+			"kind":"Job",
+			"metadata":{"name":"migrate","namespace":"default","creationTimestamp":"2026-11-21T07:00:00Z"},
+			"spec":{"completions":1,"template":{"spec":{"containers":[{"name":"migrate","image":"alpine:3.20"}]}}},
+			"status":{"succeeded":1,"conditions":[{"type":"Complete","status":"True"}]}
+		},
+		{
+			"kind":"CronJob",
+			"metadata":{"name":"nightly","namespace":"default","creationTimestamp":"2026-11-21T06:00:00Z"},
+			"spec":{"schedule":"0 2 * * *","suspend":false,"jobTemplate":{"spec":{"template":{"spec":{"containers":[{"name":"backup","image":"busybox:1.36"}]}}}}},
+			"status":{"lastScheduleTime":"2026-11-21T02:00:00Z","active":[{"name":"nightly-1"}]}
 		}
 	]}`
 
@@ -167,7 +179,7 @@ func TestKubectlParsersWithStub(t *testing.T) {
 		{Match: []string{"get", "nodes,pods,deployments,statefulsets,daemonsets,namespaces,events"}, Stdout: fixtureOverviewJSON},
 		{Match: []string{"get", "nodes"}, Stdout: fixtureNodesJSON},
 		{Match: []string{"top", "nodes"}, Stdout: fixtureTopNodes},
-		{Match: []string{"get", "deployments,statefulsets,daemonsets"}, Stdout: fixtureWorkloadsJSON},
+		{Match: []string{"get", "deployments,statefulsets,daemonsets,jobs,cronjobs"}, Stdout: fixtureWorkloadsJSON},
 		{Match: []string{"get", "pods"}, Stdout: fixturePodsJSON},
 		{Match: []string{"top", "pods"}, Stdout: fixtureTopPodsAll},
 		{Match: []string{"get", "services"}, Stdout: fixtureServicesJSON},
@@ -197,17 +209,24 @@ func TestKubectlParsersWithStub(t *testing.T) {
 		t.Fatalf("unexpected node[1]: %+v", nodes[1])
 	}
 
-	// Workloads: Deployment + DaemonSet.
+	// Workloads: Deployment, Job, CronJob (default namespace sorted alphabetically), plus DaemonSet (kube-system).
 	cmds = nil
 	workloads, err := mgr.Workloads(&cmds, "all")
-	if err != nil || len(workloads) != 2 {
+	if err != nil || len(workloads) != 4 {
 		t.Fatalf("Workloads: len=%d err=%v", len(workloads), err)
 	}
-	if workloads[0].Kind != "deployment" || !workloads[0].Scalable || workloads[0].Desired != 2 {
-		t.Fatalf("unexpected workload[0]: %+v", workloads[0])
+	// Sorted by namespace/name: migrate (default), nightly (default), web (default), agent (kube-system).
+	if workloads[0].Kind != "job" || workloads[0].JobStatus != "Complete" || workloads[0].Ready != 1 || workloads[0].Desired != 1 {
+		t.Fatalf("unexpected job workload[0]: %+v", workloads[0])
 	}
-	if workloads[1].Kind != "daemonset" || workloads[1].Scalable || workloads[1].Ready != 1 {
-		t.Fatalf("unexpected workload[1]: %+v", workloads[1])
+	if workloads[1].Kind != "cronjob" || workloads[1].Schedule != "0 2 * * *" || workloads[1].Active != 1 || workloads[1].LastSchedule == "" {
+		t.Fatalf("unexpected cronjob workload[1]: %+v", workloads[1])
+	}
+	if workloads[2].Kind != "deployment" || !workloads[2].Scalable || workloads[2].Desired != 2 {
+		t.Fatalf("unexpected deployment workload[2]: %+v", workloads[2])
+	}
+	if workloads[3].Kind != "daemonset" || workloads[3].Scalable || workloads[3].Ready != 1 {
+		t.Fatalf("unexpected daemonset workload[3]: %+v", workloads[3])
 	}
 
 	// Pods: status (CrashLoopBackOff), metrics, hostPorts.
@@ -320,4 +339,50 @@ func TestStorageParserWithStub(t *testing.T) {
 	if len(st.Volumes) != 1 || st.Volumes[0].Claim != "default/db-data" {
 		t.Fatalf("unexpected Volumes: %+v", st.Volumes)
 	}
+}
+
+func TestDiffAndTriggerCronJobWithStub(t *testing.T) {
+	stub := kubetest.Install(t, []kubetest.Rule{
+		{Match: []string{"diff", "-f", "-"}, Stdout: "--- live\n+++ merged\n- replicas: 1\n+ replicas: 2\n", ExitCode: 1},
+		{Match: []string{"create", "job"}, Stdout: "job.batch/nightly-manual-1 created\n"},
+	})
+	mgr := NewManager(t.TempDir())
+
+	var cmds Commands
+	out, changed, err := mgr.Diff(&cmds, "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n")
+	if err != nil || !changed || !strings.Contains(out, "+ replicas: 2") {
+		t.Fatalf("Diff exit 1: out=%q changed=%v err=%v", out, changed, err)
+	}
+
+	cmds = nil
+	out, err = mgr.TriggerCronJob(&cmds, "default", "nightly")
+	if err != nil || !strings.Contains(out, "created") {
+		t.Fatalf("TriggerCronJob: out=%q err=%v", out, err)
+	}
+	if len(cmds) != 1 || !strings.Contains(cmds[0], "--from=cronjob/nightly -n default") {
+		t.Fatalf("TriggerCronJob cmds = %v", cmds)
+	}
+
+	if _, err := mgr.ScaleWorkload(&cmds, "default", "job", "migrate", 2); err == nil {
+		t.Fatal("expected ScaleWorkload on job to fail")
+	}
+	if _, err := mgr.RestartWorkload(&cmds, "default", "cronjob", "nightly"); err == nil {
+		t.Fatal("expected RestartWorkload on cronjob to fail")
+	}
+
+	// Test diff exit 0 (no changes) and exit 2 (error).
+	kubetest.Install(t, []kubetest.Rule{
+		{Match: []string{"diff", "-f", "-"}, ExitCode: 0},
+	})
+	if out, changed, err := mgr.Diff(&cmds, "kind: ConfigMap\n"); err != nil || changed || out != "" {
+		t.Fatalf("Diff exit 0: out=%q changed=%v err=%v", out, changed, err)
+	}
+
+	kubetest.Install(t, []kubetest.Rule{
+		{Match: []string{"diff", "-f", "-"}, Stderr: "error validating data\n", ExitCode: 2},
+	})
+	if _, _, err := mgr.Diff(&cmds, "kind: ConfigMap\n"); err == nil || !strings.Contains(err.Error(), "error validating data") {
+		t.Fatalf("Diff exit 2: expected error, got %v", err)
+	}
+	_ = stub
 }

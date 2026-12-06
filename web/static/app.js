@@ -458,7 +458,10 @@ function previewCommand(action, t) {
     case 'fast-node': return [
       '# ' + (t.enable ? 'add' : 'remove') + ' node-monitor-grace-period=16s and node-monitor-period=4s under kube-controller-manager-arg: in /etc/rancher/k3s/config.yaml',
       'systemctl restart k3s'];
-    case 'apply': return ['kubectl apply -f ' + t.file + (t.dryRun ? ' --dry-run=server' : '')];
+    case 'apply': return t.diff
+      ? ['kubectl diff -f ' + t.file]
+      : ['kubectl apply -f ' + t.file + (t.dryRun ? ' --dry-run=server' : '')];
+    case 'trigger-cronjob': return ['kubectl create job ' + t.name + '-manual -n ' + t.namespace + ' --from=cronjob/' + t.name];
   }
   return [];
 }
@@ -1045,15 +1048,32 @@ async function loadWorkloads() {
 
 function renderWorkloads(d) {
   const deploy = canOperate() ? h('a', { class: 'btn btn-primary', href: '#/deploy' }, icon(ICON_DEPLOY), 'Deploy') : null;
-  const head = pageHead('Workloads', 'Deployments, StatefulSets and DaemonSets: what keeps your pods running.', deploy);
-  const hand = byHand([d.workloads], ['kubectl get deploy,sts,ds -A', 'kubectl rollout status deployment/<name> -n <ns>',
-    'kubectl rollout history deployment/<name> -n <ns>', 'kubectl set image deployment/<name> <container>=<image> -n <ns>']);
+  const head = pageHead('Workloads', 'Deployments, StatefulSets, DaemonSets, Jobs and CronJobs.', deploy);
+  const hand = byHand([d.workloads], ['kubectl get deploy,sts,ds,jobs,cronjobs -A', 'kubectl rollout status deployment/<name> -n <ns>',
+    'kubectl create job --from=cronjob/<name> -n <ns>', 'kubectl set image deployment/<name> <container>=<image> -n <ns>']);
   if (d.workloads.error) return [head, hand, listNotice(d.workloads)];
   const workloads = d.workloads.items;
 
+  const readyCell = (w) => {
+    if (w.kind === 'job') {
+      const st = w.job_status || 'Running';
+      const kind = st === 'Complete' ? 'ok' : (st === 'Failed' ? 'bad' : 'warn');
+      return h('td', {},
+        h('div', {}, dot(kind), h('span', { class: 'num' }, w.ready + ' / ' + w.desired)),
+        h('div', { class: 'sub' }, st + (w.failed ? ' · ' + w.failed + ' failed' : '')));
+    }
+    if (w.kind === 'cronjob') {
+      const last = w.last_schedule ? 'last ' + ageOf(w.last_schedule) : 'never run';
+      return h('td', {},
+        h('div', {}, dot(w.suspend ? 'off' : 'ok'), h('span', { class: 'mono' }, w.schedule || '—')),
+        h('div', { class: 'sub' }, (w.suspend ? 'suspended · ' : '') + last + (w.active ? ' · ' + w.active + ' active' : '')));
+    }
+    return h('td', {}, dot(w.ready === w.desired ? 'ok' : (w.ready === 0 ? 'bad' : 'warn')), h('span', { class: 'num' }, w.ready + ' / ' + w.desired));
+  };
+
   const rows = workloads.map((w) => h('tr', {},
     h('td', {}, h('div', {}, h('span', { class: 'name' }, w.name), ' ', tag(w.kind)), h('div', { class: 'sub' }, w.namespace)),
-    h('td', {}, dot(w.ready === w.desired ? 'ok' : (w.ready === 0 ? 'bad' : 'warn')), h('span', { class: 'num' }, w.ready + ' / ' + w.desired)),
+    readyCell(w),
     h('td', { class: 'col-hide mono wrap' }, w.images.join(', ')),
     h('td', { class: 'sub num col-hide' }, ageOf(w.created)),
     h('td', { class: 'col-act' }, rowMenu(workloadMenu(w)))));
@@ -1065,7 +1085,7 @@ function renderWorkloads(d) {
       namespaceSelect(d.namespaces.items || []),
       h('span', { class: 'pill' }, count(workloads.length, 'workload'))),
     workloads.length === 0 ? emptyText('No workloads here. Deploy one.') : h('table', {},
-      h('thead', {}, h('tr', {}, th('Workload'), th('Ready'), th('Image', 'col-hide'), th('Age', 'col-hide'), th('Action', 'col-act'))),
+      h('thead', {}, h('tr', {}, th('Workload'), th('Ready / Schedule'), th('Image', 'col-hide'), th('Age', 'col-hide'), th('Action', 'col-act'))),
       h('tbody', {}, rows)),
   ];
 }
@@ -1074,8 +1094,22 @@ function workloadMenu(w) {
   const url = '/api/workloads/' + encodeURIComponent(w.namespace) + '/' + w.kind + '/' + encodeURIComponent(w.name);
   const items = [
     { label: 'Details', run: () => describeDialog(w.kind + ' ' + w.name, url + '/describe') },
-    { label: 'History', run: () => describeDialog('History of ' + w.name, url + '/history') },
   ];
+  if (w.kind === 'cronjob') {
+    if (canOperate()) {
+      items.push(
+        { label: 'Trigger run…', run: () => triggerCronJobDialog(w, url) },
+        { label: 'Delete…', danger: true, run: () => deleteWorkloadDialog(w, url) });
+    }
+    return items;
+  }
+  if (w.kind === 'job') {
+    if (canOperate()) {
+      items.push({ label: 'Delete…', danger: true, run: () => deleteWorkloadDialog(w, url) });
+    }
+    return items;
+  }
+  items.push({ label: 'History', run: () => describeDialog('History of ' + w.name, url + '/history') });
   if (canOperate()) {
     if (w.scalable) items.push({ label: 'Scale…', run: () => scaleDialog(w, url) });
     items.push(
@@ -1085,6 +1119,17 @@ function workloadMenu(w) {
       { label: 'Delete…', danger: true, run: () => deleteWorkloadDialog(w, url) });
   }
   return items;
+}
+
+function triggerCronJobDialog(w, url) {
+  confirmDialog({
+    title: 'Run CronJob ' + w.name + ' now?',
+    message: 'Creates an immediate one-off Job from this CronJob in namespace ' + w.namespace + '.',
+    confirmLabel: 'Trigger run',
+    danger: false,
+    preview: previewBlock('trigger-cronjob', w),
+    onConfirm: () => api('POST', url + '/trigger'),
+  });
 }
 
 // The "Will run" block of a dialog whose command depends on what is typed: it is

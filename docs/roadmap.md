@@ -2,7 +2,7 @@
 
 Each milestone is a **vertical slice**: it ends with a demo that runs end to end. Work through them in order, and don't start the next milestone until every done criterion of the current one is checked. This is the same way of working as headnode's `docs/roadmap.md`, but it is `orchestra-node`'s own roadmap: its decisions are `OD-xx` in [`otherDashboard/decisions.md`](../../decisions.md), never headnode's.
 
-**K0 through K8 are done (including live VPS verification of K1–K6 and K8 cleanup, rename, Settings, and sidebar/JS modularization). Next: K9 — Deploy safety: Manifest Guardrails, `kubectl diff` & Jobs/CronJobs (OD-48).**
+**K0 through K9 are done (including live VPS verification of K1–K6, K8 rename/cleanup, and K9 Deploy guardrails, `kubectl diff`, and Jobs/CronJobs). Next: K10 — Live observability: Streaming Logs, Interactive Pod Shell & Resource Topology (OD-48).**
 
 The one fact behind K2 to K5: the dashboard runs `kubectl`, `systemctl` and the k3s installer **on the machine it runs on**. Deployed on a VPS, the VPS is the k3s control plane, and the dashboard is a web page on the internet that is cluster-admin of it. Nothing of that may be reachable without a login and HTTPS.
 
@@ -155,11 +155,11 @@ The idea: pay down accumulated naming and UI debt **first** before adding new Ku
 ## K9 — Deploy safety: Manifest Guardrails, `kubectl diff` & Jobs/CronJobs (OD-48)
 The idea: bring `infra-node`-grade safety guardrails and preview diffs to Kubernetes manifests, and cover batch workloads.
 
-- [ ] **Manifest Guardrails engine (`internal/k3s` + `Deploy` UI):**
-  - Parse YAML manifests server-side (via `gopkg.in/yaml.v3` if approved for `orchestra-node`, or structured checks matching existing form fields) before `Apply` to emit structured **Pass / Warning / Blocked** findings: warn/confirm on `privileged: true`, `hostNetwork` / `hostPID` / `hostPath`, `:latest` image tags, running as UID `0`, and missing CPU/memory requests & limits; audit acknowledged warnings in `History`.
-- [ ] **Real `kubectl diff` preview (`Deploy`):**
+- [x] **Manifest Guardrails engine (`internal/k3s` + `Deploy` UI):**
+  - Parse YAML manifests server-side (stdlib YAML/JSON multi-document parser in `internal/k3s/guardrails.go`, zero new dependencies) before `Apply` to emit structured **Pass / Warning / Blocked** findings: warn/confirm on `privileged: true`, `hostNetwork` / `hostPID` / `hostPath`, `:latest` image tags (and untagged images), running as UID `0`, and missing CPU/memory requests & limits; audit acknowledged warnings in `History`.
+- [x] **Real `kubectl diff` preview (`Deploy`):**
   - Add a **Diff preview** step (`kubectl diff -f -`) alongside `--dry-run=server` so operators see exact field-level changes before applying updates to existing resources.
-- [ ] **Jobs & CronJobs (`Workloads`):**
+- [x] **Jobs & CronJobs (`Workloads`):**
   - Extend `Workloads` (`internal/k3s/workloads.go` + UI) to list `Job` and `CronJob` resources, inspect completions/schedule/last-run, trigger a manual run (`kubectl create job --from=cronjob/<name>`), and delete completed/failed jobs.
 
 **Done when:** `Deploy` flags risky manifest specs with explicit confirmation recorded in `History`, shows `kubectl diff` output on updates, and `Workloads` supports viewing, triggering, and deleting `Job`/`CronJob` resources with `kubetest` coverage.

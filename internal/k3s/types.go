@@ -54,18 +54,25 @@ type Pod struct {
 	Memory     string   `json:"memory"`
 }
 
-// Workload is a Deployment, a StatefulSet or a DaemonSet. They are listed
-// together because that is how people think about "what is running".
+// Workload is a Deployment, StatefulSet, DaemonSet, Job, or CronJob.
 type Workload struct {
-	Kind       string   `json:"kind"` // lower case: deployment, statefulset, daemonset
+	Kind       string   `json:"kind"` // lower case: deployment, statefulset, daemonset, job, cronjob
 	Name       string   `json:"name"`
 	Namespace  string   `json:"namespace"`
 	Ready      int      `json:"ready"`
 	Desired    int      `json:"desired"`
 	Images     []string `json:"images"`
 	Created    string   `json:"created"`
-	Scalable   bool     `json:"scalable"`   // a DaemonSet has no replica count
+	Scalable   bool     `json:"scalable"`   // only Deployment and StatefulSet scale
 	Containers []string `json:"containers"` // for Change image: one field per container
+
+	// Batch workload fields (Job and CronJob, K9).
+	Schedule     string `json:"schedule,omitempty"`
+	Suspend      bool   `json:"suspend,omitempty"`
+	LastSchedule string `json:"last_schedule,omitempty"`
+	Active       int    `json:"active,omitempty"`
+	Failed       int    `json:"failed,omitempty"`
+	JobStatus    string `json:"job_status,omitempty"`
 }
 
 type Service struct {

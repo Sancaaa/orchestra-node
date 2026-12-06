@@ -246,7 +246,7 @@ function buildManifest(v) {
 }
 
 function renderDeploy(d) {
-  const head = pageHead('Deploy', 'Create a workload from a form, or paste your own manifest. Validate asks the cluster to check it without changing anything.');
+  const head = pageHead('Deploy', 'Create a workload from a form, or paste your own manifest. Validate checks syntax and schema, Diff preview shows live changes, and guardrails flag risky specs.');
   const hand = byHand([], ['kubectl apply -f app-1.yaml', 'kubectl apply -f app-1.yaml --dry-run=server',
     'kubectl diff -f app-1.yaml', 'kubectl delete -f app-1.yaml']);
   if (d.nodes.error) return [head, hand, listNotice(d.nodes)];
@@ -423,10 +423,71 @@ function renderDeploy(d) {
   }
   c.namespace.addEventListener('change', () => { fillConfigChoices(); update(); });
 
-  const apply = async (dryRun) => {
-    const result = await api('POST', '/api/apply', { yaml: yaml.value, dry_run: dryRun });
-    const title = result.ok ? (dryRun ? 'The manifest is valid' : 'Deployed') : 'The cluster refused the manifest';
-    textDialog(title, result.ok ? result.data.output : result.data.error, result.data.commands);
+  const guardrailNodes = (gr) => {
+    if (!gr) return null;
+    if (gr.status === 'pass') {
+      return h('p', { class: 'sub' }, dot('ok'), 'Guardrails passed.');
+    }
+    const isBlocked = gr.status === 'blocked';
+    return h('div', { class: isBlocked ? 'notice danger-text' : 'notice' },
+      dot(isBlocked ? 'bad' : 'warn'),
+      isBlocked ? 'Blocked by manifest guardrails:' : 'Manifest guardrail warnings:',
+      h('ul', { class: 'guardrail-list' }, (gr.items || []).map((item) => h('li', {}, item))));
+  };
+
+  const showApplyResult = (title, result, isDiff) => {
+    const gr = result.data && result.data.guardrails;
+    const output = result.ok ? result.data.output : result.data.error;
+    const body = [
+      guardrailNodes(gr),
+      ranBlock(result),
+      output
+        ? h('pre', { class: 'log log-short' }, output)
+        : h('p', { class: 'sub' }, isDiff ? 'No differences: the live cluster already matches this manifest.' : 'Done, with no output.'),
+    ].filter(Boolean);
+    openDialog({ title, body, submitLabel: 'Close', cancelLabel: null, wide: true, onSubmit: async () => null });
+  };
+
+  const confirmGuardrailsAndApply = (gr) => {
+    const ack = h('input', { type: 'checkbox' });
+    openDialog({
+      title: 'Confirm guardrail warnings before deploy',
+      danger: true,
+      wide: true,
+      body: [
+        guardrailNodes(gr),
+        check(ack, 'I understand these warnings and want to deploy this manifest anyway'),
+        previewBlock('apply', { file: values().name + '.yaml' }),
+      ].filter(Boolean),
+      submitLabel: 'Deploy anyway',
+      onSubmit: async () => {
+        if (!ack.checked) return 'Tick the confirmation box before deploying.';
+        const result = await api('POST', '/api/apply', {
+          yaml: yaml.value,
+          dry_run: false,
+          acknowledged_warnings: gr.items || [],
+        });
+        if (!result.ok) return result.data.error;
+        const output = result.data.output;
+        return [
+          guardrailNodes(result.data.guardrails),
+          ranBlock(result),
+          output ? h('pre', { class: 'log log-short' }, output) : h('p', { class: 'sub' }, 'Done, with no output.'),
+        ].filter(Boolean);
+      },
+    });
+  };
+
+  const runApply = async ({ dryRun = false, diff = false } = {}) => {
+    const result = await api('POST', '/api/apply', { yaml: yaml.value, dry_run: dryRun, diff });
+    if (!dryRun && !diff && !result.ok && result.data && result.data.guardrails && result.data.guardrails.status === 'warning') {
+      confirmGuardrailsAndApply(result.data.guardrails);
+      return;
+    }
+    const title = diff
+      ? (result.ok ? (result.data.has_changes ? 'Diff preview (changes pending)' : 'Diff preview (no changes)') : 'Diff preview failed')
+      : (result.ok ? (dryRun ? 'The manifest is valid' : 'Deployed') : 'The cluster refused the manifest');
+    showApplyResult(title, result, diff);
   };
 
   const form = h('div', {},
@@ -475,8 +536,9 @@ function renderDeploy(d) {
     h('div', { class: 'manifest-actions' },
       copyButton('Copy', () => yaml.value),
       iconButton('Download', ICON_DOWNLOAD, 'btn', () => downloadBlob(new Blob([yaml.value], { type: 'text/yaml' }), values().name + '.yaml')),
-      button('Validate', 'btn', () => apply(true)),
-      iconButton('Deploy', ICON_DEPLOY, 'btn btn-primary', () => apply(false))));
+      button('Validate', 'btn', () => runApply({ dryRun: true })),
+      button('Diff preview', 'btn', () => runApply({ diff: true })),
+      iconButton('Deploy', ICON_DEPLOY, 'btn btn-primary', () => runApply())));
 
   update();
   return [head, hand, h('div', { class: 'deploy' }, form, preview)];
