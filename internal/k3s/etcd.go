@@ -39,6 +39,9 @@ func isUnsupportedEtcdMessage(msg string) bool {
 		"sqlite",
 		"kine",
 		"etcd-snapshot",
+		// k3s v1.28 `etcd-snapshot ls` without --cluster-init / token returns
+		// "see server log for details: Unauthorized" when embedded etcd is off.
+		"see server log for details: unauthorized",
 	} {
 		if strings.Contains(low, marker) {
 			return true

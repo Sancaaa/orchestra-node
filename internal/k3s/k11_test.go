@@ -153,6 +153,26 @@ func TestEtcdSnapshotsSupportedAndSQLiteNotice(t *testing.T) {
 		}
 	})
 
+	t.Run("k3s unauthorized without embedded etcd degrades cleanly", func(t *testing.T) {
+		kubetest.InstallTools(t, []string{"k3s"}, []kubetest.Rule{
+			{
+				Match: []string{"etcd-snapshot", "ls"},
+				Stderr: `time="2026-12-07T18:24:02+08:00" level=warning msg="Unknown flag --write-kubeconfig-mode found in config.yaml, skipping\n"` + "\n" +
+					`time="2026-12-07T18:24:02+08:00" level=fatal msg="see server log for details: Unauthorized"` + "\n",
+				ExitCode: 1,
+			},
+		})
+		m := NewManager(t.TempDir())
+		var cmds Commands
+		res, err := m.EtcdSnapshots(&cmds)
+		if err != nil {
+			t.Fatalf("EtcdSnapshots: %v", err)
+		}
+		if res.Supported || len(res.Snapshots) != 0 || !strings.Contains(strings.ToLower(res.Reason), "cluster-init") {
+			t.Fatalf("unexpected unauthorized SQLite response: %+v", res)
+		}
+	})
+
 	t.Run("embedded etcd list create delete", func(t *testing.T) {
 		stub := kubetest.InstallTools(t, []string{"k3s"}, []kubetest.Rule{
 			{Match: []string{"etcd-snapshot", "ls", "-o", "json"}, Stdout: `[
