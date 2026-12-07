@@ -271,7 +271,7 @@ function installDialog(s) {
     if (pub) {
       lxc.checked = false;
       lxc.disabled = true;
-      traefik.checked = true;
+      traefik.checked = false;
       traefik.disabled = true;
     } else {
       lxc.disabled = false;
@@ -288,7 +288,7 @@ function installDialog(s) {
     wide: true,
     body: [
       h('p', {}, 'Downloads and installs the single-binary k3s server and enables it as a systemd service.'),
-      check(publicServer, 'Public server / cloud VPS (accessible over the internet, enables WireGuard + Traefik)'),
+      check(publicServer, 'Public server / cloud VPS (accessible over the internet, enables WireGuard, disables Traefik for Caddy)'),
       caddyNote,
       field('Control plane IP address', ip, 'The address workers and your laptop will connect to.'),
       extBox,
@@ -305,10 +305,10 @@ function installDialog(s) {
         public_server: publicServer.checked,
         control_plane_ip: ip.value.trim(),
         external_ip: externalIP.value.trim(),
-        public_domain: domain.value.trim(),
+        domain: domain.value.trim(),
         version: version.value.trim(),
         lxc: lxc.checked,
-        install_traefik: traefik.checked,
+        disable_traefik: !traefik.checked,
       });
       return null;
     },

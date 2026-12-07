@@ -24,6 +24,7 @@ func TestBuildInstallConfigPublicServer(t *testing.T) {
 		`node-ip: "203.0.113.10"`,
 		`node-external-ip: "203.0.113.10"`,
 		`flannel-backend: "wireguard-native"`,
+		`flannel-external-ip: true`,
 		`- "203.0.113.10"`,
 		`- "k3s.example.com"`,
 		`- "traefik"`,
@@ -31,6 +32,9 @@ func TestBuildInstallConfigPublicServer(t *testing.T) {
 		if !strings.Contains(cfg, want) {
 			t.Errorf("config missing %q:\n%s", want, cfg)
 		}
+	}
+	if strings.Contains(cfg, "advertise-address:") {
+		t.Errorf("non-NAT public server config should not need advertise-address:\n%s", cfg)
 	}
 	if strings.Contains(cfg, "KubeletInUserNamespace") {
 		t.Errorf("public server config must not enable LXC feature gate:\n%s", cfg)
@@ -54,7 +58,9 @@ func TestBuildInstallConfigCloudNATPublicServer(t *testing.T) {
 	for _, want := range []string{
 		`node-ip: "10.11.0.4"`,
 		`node-external-ip: "203.0.113.10"`,
+		`advertise-address: "203.0.113.10"`,
 		`flannel-backend: "wireguard-native"`,
+		`flannel-external-ip: true`,
 		`- "10.11.0.4"`,
 		`- "203.0.113.10"`,
 		`- "k3s.example.com"`,

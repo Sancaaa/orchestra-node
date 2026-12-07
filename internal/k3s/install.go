@@ -85,11 +85,18 @@ func buildInstallConfig(opts InstallOptions) string {
 	}
 	if extIP != "" {
 		fmt.Fprintf(&cfg, "node-external-ip: %q\n", extIP)
+		if opts.PublicServer && extIP != opts.ControlPlaneIP {
+			// On cloud NAT VPSs where the NIC only holds a private VPC IP, k3s
+			// otherwise advertises node-ip in endpoints/kubernetes and remotedialer,
+			// causing external workers to time out dialing the private IP.
+			fmt.Fprintf(&cfg, "advertise-address: %q\n", extIP)
+		}
 	}
 	if opts.PublicServer {
-		// Encrypted pod-to-pod traffic over a single UDP port (51820/udp) so
-		// workers behind NAT can dial out to the VPS (OD-20).
+		// Encrypted pod-to-pod traffic over a single UDP port (51820/udp) using
+		// node-external-ip so workers behind NAT can peer over the public IP (OD-20).
 		cfg.WriteString("flannel-backend: \"wireguard-native\"\n")
+		cfg.WriteString("flannel-external-ip: true\n")
 	}
 
 	var sans []string
